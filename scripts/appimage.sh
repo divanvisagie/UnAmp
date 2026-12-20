@@ -49,7 +49,4 @@ fi
 
 target=$OUT/UnAmp-$VERSION-$ARCH.AppImage
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$tool" --no-appstream "$APPDIR" "$target"
-# Unversioned copy attached to every release, for
-# https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp-x86_64.AppImage
-cp "$target" "$OUT/UnAmp-$ARCH.AppImage"
 echo "Built $target"

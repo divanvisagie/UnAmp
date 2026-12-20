@@ -4,7 +4,8 @@ Date: 2026-12-20
 
 ## Status
 
-Accepted. The user asked for releases to include an AppImage as they do the `.dmg`, built the way
+Accepted; the unversioned copy superseded by [ADR-0035](0035-releases-attach-only-versioned-files.md).
+The user asked for releases to include an AppImage as they do the `.dmg`, built the way
 Programmer builds one.
 
 ## Context

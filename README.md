@@ -109,31 +109,30 @@ doesn't draw, is in [docs/skinning.md](docs/skinning.md).
 ### Download (.deb)
 
 The latest `.deb` for Ubuntu and Debian-based distributions (x86-64) is on the
-[releases page](https://github.com/divanvisagie/UnAmp/releases/latest):
+[website](https://unamp.divanv.com) and the [releases page](https://github.com/divanvisagie/UnAmp/releases/latest). Install
+it with apt, from the folder you downloaded it to:
 
 ```bash
-wget https://github.com/divanvisagie/UnAmp/releases/latest/download/unamp_amd64.deb
-sudo apt install ./unamp_amd64.deb
+sudo apt install ./unamp_<version>-1_amd64.deb
 ```
 
 ### Download (AppImage)
 
-For other x86-64 distributions, the latest AppImage is on the
-[releases page](https://github.com/divanvisagie/UnAmp/releases/latest):
+For other x86-64 distributions, the latest AppImage is on the [website](https://unamp.divanv.com) and the
+[releases page](https://github.com/divanvisagie/UnAmp/releases/latest). Make it executable
+and run it:
 
 ```bash
-wget https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp-x86_64.AppImage
-chmod +x UnAmp-x86_64.AppImage
-./UnAmp-x86_64.AppImage
+chmod +x UnAmp-<version>-x86_64.AppImage
+./UnAmp-<version>-x86_64.AppImage
 ```
 
 `make appimage` builds one locally, into `target/appimage/`.
 
 ### Download (macOS)
 
-The latest `.dmg` (Apple Silicon and Intel, macOS 11+) is on the
-[releases page](https://github.com/divanvisagie/UnAmp/releases/latest), or
-`https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp.dmg`. Open it and drag UnAmp
+The latest `.dmg` (Apple Silicon and Intel, macOS 11+) is on the [website](https://unamp.divanv.com) and the
+[releases page](https://github.com/divanvisagie/UnAmp/releases/latest). Open it and drag UnAmp
 to Applications. It isn't signed by Apple, so allow it once under System Settings → Privacy &
 Security → Open Anyway (or run `xattr -dr com.apple.quarantine /Applications/UnAmp.app`).
 Mounted-drive discovery, network shares in the sidebar and media keys are Linux-only.

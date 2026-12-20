@@ -35,10 +35,12 @@ The parts that are Linux-only already fail gracefully when unavailable:
   - `cargo publish`, last, because it can't be undone.
 - **The workflow (`.github/workflows/release.yml`) runs on the tag:**
   - **deb:** `make build-deb` on Ubuntu 22.04, the oldest supported runner, which keeps the glibc
-    floor low. It also makes an unversioned `unamp_amd64.deb` copy for `releases/latest`.
+    floor low. It also makes an unversioned `unamp_amd64.deb` copy for `releases/latest`
+    (dropped by [ADR-0035](0035-releases-attach-only-versioned-files.md)).
   - **dmg:** `make dmg` on macOS 14 (`packaging/macos/build-dmg.sh`). It builds a universal
     Apple Silicon + Intel `UnAmp.app` with an icon rendered from the SVG, ad-hoc signed. The app
-    goes on a drag-to-Applications disk image as `UnAmp-<version>.dmg`, plus an `UnAmp.dmg` copy.
+    goes on a drag-to-Applications disk image as `UnAmp-<version>.dmg`, plus an `UnAmp.dmg` copy
+    (dropped by [ADR-0035](0035-releases-attach-only-versioned-files.md)).
   - **publish:** attach both packages to the draft (creating it if the tag came from elsewhere)
     and publish it as latest.
   - **site:** run `scripts/update-site-links.sh` on `master`, which moves the website's download

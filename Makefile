@@ -18,10 +18,6 @@ endif
 DEB_DIR := target/deb
 PKG_ROOT := $(DEB_DIR)/$(APP_NAME)_$(DEB_VERSION)_$(ARCH)
 DEB_PATH := $(DEB_DIR)/$(APP_NAME)_$(DEB_VERSION)_$(ARCH).deb
-# Unversioned copy attached to every release, so
-# https://github.com/divanvisagie/UnAmp/releases/latest/download/unamp_amd64.deb
-# always serves the newest .deb.
-LATEST_DEB_PATH := $(DEB_DIR)/$(APP_NAME)_$(ARCH).deb
 LINUX_DESKTOP_SRC := packaging/linux/$(APP_NAME).desktop
 LINUX_ICON_SRC := packaging/linux/$(APP_NAME).svg
 LINUX_DESKTOP_DST := $(PKG_ROOT)/usr/share/applications/$(APP_NAME).desktop
@@ -30,6 +26,10 @@ LINUX_ICON_DST := $(PKG_ROOT)/usr/share/icons/hicolor/scalable/apps/$(APP_NAME).
 ICON_TMP_DIR := target/icons
 
 RELEASE_BRANCH := master
+# GitHub, where the release workflow runs. origin copies pushes there, but
+# not before `gh release create` looks for the tag, so a release pushes to
+# both.
+GITHUB_URL := git@github.com:divanvisagie/UnAmp.git
 # The version `make release` cuts: V=x.y.z if given (it may be the current,
 # never-tagged version), else the current one bumped by BUMP (patch, minor
 # or major; patch by default).
@@ -172,6 +172,7 @@ release: ## Bump, tag and push a release, publish the crate; CI builds the .deb/
 	cargo publish --dry-run --quiet
 	git tag -a "$(TAG)" -m "$(TAG)"
 	git push --quiet origin "$(RELEASE_BRANCH)" "$(TAG)"
+	git push --quiet "$(GITHUB_URL)" "$(RELEASE_BRANCH)" "$(TAG)"
 	gh release create "$(TAG)" --draft --title "$(TAG)" $(NOTES_FLAG) --generate-notes --verify-tag
 	cargo publish
 	@# publish's verify build shares target/debug and leaves the dev build's

@@ -4,8 +4,7 @@
 # it through `make dmg` (see ADR-0025). The app is ad-hoc signed only, not
 # notarised, so Gatekeeper asks the user to allow it on first launch.
 #
-# Output: target/dmg/UnAmp-<version>.dmg and an unversioned UnAmp.dmg copy
-# for https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp.dmg
+# Output: target/dmg/UnAmp-<version>.dmg (only the versioned file, ADR-0035).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -46,5 +45,4 @@ cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname "UnAmp $version" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$out/UnAmp-$version.dmg"
 rm -rf "$stage"
-cp "$out/UnAmp-$version.dmg" "$out/UnAmp.dmg"
 echo "Built $out/UnAmp-$version.dmg"
