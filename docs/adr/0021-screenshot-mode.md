@@ -38,8 +38,8 @@ never show anything from the machine it runs on.
   anything personal.
 - The image captures the app's own frame, including its transparent rounded corners
   ([ADR-0020](0020-draw-own-window-frame.md)).
-- The theme follows the desktop's light/dark setting at the time
-  ([ADR-0019](0019-follow-desktop-color-scheme.md)). Run it in the mode the docs should show.
+- The picture is always dark, in the Dark Orange skin (set in the fake library's config),
+  whatever the desktop's light/dark setting ([ADR-0019](0019-follow-desktop-color-scheme.md)).
 - It needs a running graphical session and audio device, so it isn't a CI job.
 - The path bar shows the temp directory's path.
 - Screenshot mode is a small, env-gated branch in the app that ordinary runs never enter.

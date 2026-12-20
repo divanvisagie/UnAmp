@@ -109,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(
         config.join("unamp").join("config.toml"),
         format!(
-            "browse_path = {:?}\nwindow_width = 1285.0\nwindow_height = 860.0\nskin = \"Default\"\n\
+            "browse_path = {:?}\nwindow_width = 1285.0\nwindow_height = 860.0\nskin = \"Dark Orange\"\n\
              show_waveform = true\neq_enabled = true\neq_bands = [4.0, 3.0, 1.5, 0.0, -1.0, -1.0, 0.0, 1.5, 3.0, 4.0]\n",
             browse.display().to_string()
         ),
