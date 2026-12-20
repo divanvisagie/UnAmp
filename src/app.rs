@@ -28,6 +28,11 @@ const ART_SIZE: f32 = 132.0;
 const STACK_WIDTH: f32 = 540.0;
 /// Space between tiles in the tiled layout.
 const TILE_GAP: f32 = 8.0;
+/// The narrowest the tiled Media Library and Waveform go: below it they're
+/// hidden, not closed, and come back when the window is widened.
+const LIBRARY_MIN_WIDTH: f32 = 420.0;
+/// The window's least height, whatever its width.
+const MIN_HEIGHT: f32 = 600.0;
 /// How far the arrow keys seek.
 const SEEK_STEP_SECS: f64 = 5.0;
 /// Id of the Media Library's search box, so Ctrl+F can focus it.
@@ -86,6 +91,9 @@ pub struct UnAmpApp {
     /// Seek-bar position while the handle is being dragged.
     seek_drag: Option<f32>,
     window_title: String,
+    /// The least window width last asked of the window manager, so it's
+    /// asked again only when it changes.
+    min_width: Option<f32>,
 }
 
 impl UnAmpApp {
@@ -149,6 +157,7 @@ impl UnAmpApp {
             reorder: Reorder::default(),
             seek_drag: None,
             window_title: String::new(),
+            min_width: None,
         }
     }
 
@@ -1530,6 +1539,13 @@ impl UnAmpApp {
         };
         let stack_open =
             self.config.show_player || self.config.show_equalizer || self.config.show_playlist;
+        let side_open = self.config.show_library || self.config.show_waveform;
+        // The window narrows to the stack alone (or to the library, if that's
+        // all that's open): the frame and panels around the desktop, its
+        // gaps, and the column.
+        let chrome = ctx.content_rect().width() - desktop.width();
+        let least = if stack_open || !side_open { column } else { LIBRARY_MIN_WIDTH };
+        self.set_min_width(ctx, chrome + 2.0 * TILE_GAP + least);
         let right = egui::Rect::from_min_max(
             egui::pos2(
                 if stack_open {
@@ -1608,6 +1624,13 @@ impl UnAmpApp {
             self.config.show_playlist = open;
         }
 
+        // Tiled and too narrow for the library beside the stack: show the
+        // stack alone. The library and waveform stay open, and come back when
+        // the window is wide enough.
+        if tiled && stack_open && right.width() < LIBRARY_MIN_WIDTH {
+            return;
+        }
+
         // Tiled: the library above, the waveform below, split by a handle
         // in the gap between them. Either one alone takes the whole side.
         let (library_rect, waveform_rect) =
@@ -1667,6 +1690,17 @@ impl UnAmpApp {
             app.show_library(ui, ctx)
         });
         self.config.show_library = open;
+    }
+
+    /// Asks for the window's least size when its width has changed.
+    fn set_min_width(&mut self, ctx: &egui::Context, width: f32) {
+        let width = width.ceil();
+        if self.min_width != Some(width) {
+            self.min_width = Some(width);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                width, MIN_HEIGHT,
+            )));
+        }
     }
 
     /// The drag handle between the tiled library and waveform.

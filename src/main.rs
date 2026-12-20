@@ -55,7 +55,9 @@ fn main() -> eframe::Result {
                 .with_app_id("unamp")
                 .with_icon(build_window_icon())
                 .with_inner_size([width, height])
-                .with_min_inner_size([800.0, 600.0]),
+                // The app narrows this to its stack of windows from the first
+                // frame, hiding the library when there's no room for it.
+                .with_min_inner_size([560.0, 600.0]),
             !config.system_title_bar,
         ),
         ..Default::default()
