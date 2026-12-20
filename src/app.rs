@@ -90,6 +90,9 @@ pub struct UnAmpApp {
 
 impl UnAmpApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config: AppConfig) -> Self {
+        // Square corners, border and edges while maximised or full screen,
+        // as GNOME does; Patina keeps them rounded unless asked (0.1.17).
+        frame::set_square_when_maximised(&cc.egui_ctx, true);
         let library = Library::new(config.browse_path.clone(), &cc.egui_ctx);
         let playlist = session::dir()
             .map(|dir| Playlist::restore(session::load(&dir)))
@@ -315,7 +318,7 @@ impl UnAmpApp {
                 *open = !*open;
             }
             Command::Playlist(action) => self.apply_playlist_action(action, ctx),
-            Command::Minimize => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+            Command::Minimize => patina::frame::minimise_window(ctx),
             Command::Raise => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
