@@ -46,7 +46,7 @@ NOTES_FLAG := $(if $(NOTES),--notes-file "$(NOTES)")
 
 SCREENSHOT := docs/screenshot.png
 
-.PHONY: help dev build build-linux build-deb build-unsupported install install-linux install-unsupported clean clean-deb clean-icons icons icon-runtime release release-check screenshot docs dmg build-macos install-macos freebsd-test freebsd-down freebsd-destroy
+.PHONY: help dev build build-linux build-deb appimage build-unsupported install install-linux install-unsupported clean clean-deb clean-icons icons icon-runtime release release-check screenshot docs dmg build-macos install-macos freebsd-test freebsd-down freebsd-destroy
 
 help: ## Show this help
 	@echo "Usage: make <target>"
@@ -136,6 +136,9 @@ screenshot: ## Regenerate docs/screenshot.png from a temporary library of fake s
 	test -s "$$tmp/shot.png" || { echo "no screenshot was taken"; exit 1; }; \
 	mv "$$tmp/shot.png" "$(SCREENSHOT)"
 	@echo "Updated $(SCREENSHOT)"
+
+appimage: ## Build target/appimage/UnAmp-<version>-<arch>.AppImage
+	scripts/appimage.sh
 
 clean: ## Remove all build output (fixes cargo run running a stale build)
 	cargo clean
