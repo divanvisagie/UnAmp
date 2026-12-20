@@ -149,7 +149,7 @@ clean-deb: ## Remove built .deb artifacts
 # A release is driven from here and finished by .github/workflows/release.yml
 # (see ADR-0025). This target bumps the version, tags and pushes, opens a
 # draft GitHub release and publishes the crate; the workflow then builds the
-# .deb and .dmg on GitHub, attaches them, publishes the release and points
+# .deb, AppImage and .dmg on GitHub, attaches them, publishes the release and points
 # the website's download links at them.
 #
 #   make release                 # next patch version
@@ -160,7 +160,7 @@ clean-deb: ## Remove built .deb artifacts
 # The crate is checked with a dry run before anything is pushed, and
 # published last: crates.io can't be undone, and if the upload fails the tag
 # and draft are already out, so rerun just `cargo publish`.
-release: ## Bump, tag and push a release, publish the crate; CI builds the .deb/.dmg (BUMP=minor|major, V=x.y.z, NOTES=file.md)
+release: ## Bump, tag and push a release, publish the crate; CI builds the .deb/AppImage/.dmg (BUMP=minor|major, V=x.y.z, NOTES=file.md)
 	git pull --ff-only --quiet origin "$(RELEASE_BRANCH)"
 	@$(MAKE) --no-print-directory release-check
 	@if [ "$(NEXT_VERSION)" != "$(VERSION)" ]; then \
@@ -179,7 +179,7 @@ release: ## Bump, tag and push a release, publish the crate; CI builds the .deb/
 	@# seeing edits to src/ until this crate's build is cleaned.
 	cargo clean -p $(APP_NAME)
 	@echo "Released $(APP_NAME) $(NEXT_VERSION) to crates.io and pushed $(TAG)."
-	@echo "GitHub is building the .deb and .dmg; the release goes public, and the site's"
+	@echo "GitHub is building the .deb, AppImage and .dmg; the release goes public, and the site's"
 	@echo "downloads move to $(TAG), when they're done. Follow it with: gh run watch"
 
 release-check: ## Verify a release can be cut (on master, clean, pushed, version valid and not yet tagged)

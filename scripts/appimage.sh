@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds target/appimage/UnAmp-<version>-<arch>.AppImage from the release build,
-# as Programmer does. The binary links the desktop's libc, ALSA and GLib/GIO
-# (for GVfs, ADR-0032), and egui opens Wayland, X11 and GL at run time, so the
-# AppDir is the binary, the launcher and the icon, with nothing else bundled.
+# as Programmer does; the release workflow attaches it (ADR-0034). The binary
+# links the desktop's libc, ALSA and GLib/GIO (for GVfs, ADR-0032), and egui
+# opens Wayland, X11 and GL at run time, so the AppDir is the binary, the
+# launcher and the icon, with nothing else bundled.
 # appimagetool is used from PATH, or else fetched once into target/appimage-tools
 # (APPIMAGETOOL=path picks another). It runs extracted, so FUSE isn't needed to build.
 set -eu
@@ -48,4 +49,7 @@ fi
 
 target=$OUT/UnAmp-$VERSION-$ARCH.AppImage
 APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$tool" --no-appstream "$APPDIR" "$target"
+# Unversioned copy attached to every release, for
+# https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp-x86_64.AppImage
+cp "$target" "$OUT/UnAmp-$ARCH.AppImage"
 echo "Built $target"

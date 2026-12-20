@@ -73,6 +73,7 @@ mechanics of adding one.
 | [0031](0031-own-skins-folder-again.md) | Skins only from UnAmp's own folder, `~/.config/unamp/skins` | Accepted |
 | [0032](0032-browse-and-mount-network-shares-through-gvfs.md) | Browse and mount network shares through GVfs, as Photograph and Files do | Accepted |
 | [0033](0033-converted-skins-are-checked-for-contrast.md) | Converted `.wsz` skins are checked for contrast, and old conversions redone once | Accepted |
+| [0034](0034-release-an-appimage.md) | Each release ships an AppImage beside the `.deb` and `.dmg` | Accepted |
 
 ## Decision Relationship
 

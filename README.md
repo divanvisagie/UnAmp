@@ -23,7 +23,8 @@ regenerated after any UI change without showing anyone's real music or drives
 ## Status
 
 New (v0.1). Built and used on Linux ([ADR-0001](docs/adr/0001-linux-only-egui-native-app.md)); each
-release also ships an unsigned macOS `.dmg`, built automatically ([ADR-0025](docs/adr/0025-release-from-a-tag-with-ci-packages.md)).
+release also ships an AppImage and an unsigned macOS `.dmg`, built automatically
+([ADR-0025](docs/adr/0025-release-from-a-tag-with-ci-packages.md), [ADR-0034](docs/adr/0034-release-an-appimage.md)).
 
 ## What It Does Today
 
@@ -115,6 +116,19 @@ wget https://github.com/divanvisagie/UnAmp/releases/latest/download/unamp_amd64.
 sudo apt install ./unamp_amd64.deb
 ```
 
+### Download (AppImage)
+
+For other x86-64 distributions, the latest AppImage is on the
+[releases page](https://github.com/divanvisagie/UnAmp/releases/latest):
+
+```bash
+wget https://github.com/divanvisagie/UnAmp/releases/latest/download/UnAmp-x86_64.AppImage
+chmod +x UnAmp-x86_64.AppImage
+./UnAmp-x86_64.AppImage
+```
+
+`make appimage` builds one locally, into `target/appimage/`.
+
 ### Download (macOS)
 
 The latest `.dmg` (Apple Silicon and Intel, macOS 11+) is on the
@@ -186,8 +200,8 @@ make release                 # next patch version; BUMP=minor|major or V=x.y.z t
 ```
 
 It bumps the version, tags and pushes, opens a draft GitHub release and publishes the crate to
-crates.io. The [release workflow](.github/workflows/release.yml) then builds the `.deb` and the
-`.dmg` on GitHub, attaches them, publishes the release and points the website's download links
+crates.io. The [release workflow](.github/workflows/release.yml) then builds the `.deb`, the
+AppImage and the `.dmg` on GitHub, attaches them, publishes the release and points the website's download links
 at them ([ADR-0025](docs/adr/0025-release-from-a-tag-with-ci-packages.md)). Pull afterwards: the
 link update is a commit on `master`.
 
