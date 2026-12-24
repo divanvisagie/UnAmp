@@ -79,6 +79,9 @@ pub struct AppConfig {
     pub tile_windows: bool,
     /// Height of the Waveform under the Media Library when tiled.
     pub tile_waveform_height: f32,
+    /// The tiled layout's panes, except with a classic skin. Last, as it's
+    /// a table.
+    pub panes: Option<crate::panes::Layout>,
 }
 
 impl Default for AppConfig {
@@ -108,6 +111,7 @@ impl Default for AppConfig {
             snap_to_grid: false,
             tile_windows: true,
             tile_waveform_height: 200.0,
+            panes: None,
         }
     }
 }

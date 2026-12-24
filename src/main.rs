@@ -13,6 +13,7 @@ mod locations;
 mod metadata;
 mod mpris;
 mod network;
+mod panes;
 mod player;
 mod playlist;
 mod playlist_file;
@@ -62,9 +63,9 @@ fn main() -> eframe::Result {
                 .with_app_id("unamp")
                 .with_icon(build_window_icon())
                 .with_inner_size([width, height])
-                // The app narrows this to its stack of windows from the first
-                // frame, hiding the library when there's no room for it.
-                .with_min_inner_size([560.0, 600.0]),
+                // The app sets this for its layout from the first frame: with
+                // panes, room for the player alone.
+                .with_min_inner_size([582.0, 280.0]),
             !config.system_title_bar,
         ),
         wgpu_options: patina::frame::wgpu(),

@@ -14,6 +14,7 @@ use crate::layout::{self, Snapper};
 use crate::library::{self, Library, Track, TrackAction};
 use crate::metadata::{self, TrackInfo};
 use crate::mpris::{self, Mpris};
+use crate::panes::{self, Item, Panes};
 use crate::player::{Engine, PlayState};
 use crate::playlist::Playlist;
 use crate::playlist_file::Saved;
@@ -31,18 +32,26 @@ use patina::dropdown::Dropdown;
 use patina::frame::{self, TitleBar};
 use patina::menu::{Entry, Menus, Role};
 use patina::pane_tabs::{PaneTabAction, PaneTabs};
+use patina::panes::{Dir, PaneArea};
 
 const SIDEBAR_WIDTH: f32 = 200.0;
 const ART_SIZE: f32 = 132.0;
 /// Width of the player and equalizer windows' contents, so the classic
 /// stack (player, equalizer, playlist) lines up.
 const STACK_WIDTH: f32 = 540.0;
+/// Height of the equalizer's response curve, at least.
+const EQ_CURVE_HEIGHT: f32 = 56.0;
+/// The least room the player and equalizer are drawn in; a smaller pane
+/// scrolls.
+const PLAYER_MIN_WIDTH: f32 = 530.0;
+/// The equalizer's height without its curve.
+const EQ_CONTROLS_HEIGHT: f32 = 200.0;
 /// Space between tiles in the tiled layout.
 const TILE_GAP: f32 = 8.0;
 /// The narrowest the tiled Media Library and Waveform go: below it they're
 /// hidden, not closed, and come back when the window is widened.
 const LIBRARY_MIN_WIDTH: f32 = 420.0;
-/// The window's least height, whatever its width.
+/// The window's least height, except with panes.
 const MIN_HEIGHT: f32 = 600.0;
 /// How far the arrow keys seek.
 const SEEK_STEP_SECS: f64 = 5.0;
@@ -61,6 +70,16 @@ struct NowPlayingResult {
 
 pub struct UnAmpApp {
     config: AppConfig,
+    /// The tiled layout, except with a classic skin.
+    panes: Panes,
+    /// The panes haven't been shown yet, ever: they start with the waveform.
+    first_panes: bool,
+    /// Parts hidden for lack of room.
+    hidden_panes: Vec<Item>,
+    /// The last rearranged panes whose dividers were dragged.
+    resized_panes: Option<patina::panes::Node>,
+    /// A part to bring to the front of its pane on the next frame.
+    reveal: Option<Item>,
     library: Library,
     /// What's playing and what plays next.
     queue: Queue,
@@ -122,9 +141,9 @@ pub struct UnAmpApp {
     /// Seek-bar position while the handle is being dragged.
     seek_drag: Option<f32>,
     window_title: String,
-    /// The least window width last asked of the window manager, so it's
+    /// The least window size last asked of the window manager, so it's
     /// asked again only when it changes.
-    min_width: Option<f32>,
+    min_size: Option<egui::Vec2>,
 }
 
 impl UnAmpApp {
@@ -164,8 +183,14 @@ impl UnAmpApp {
         let screenshot = Screenshot::from_env();
         patina::appearance::watch(&cc.egui_ctx);
         let classic = load_classic(&current, &cc.egui_ctx, &mut skin_errors);
+        let panes = config.panes.as_ref().map_or_else(panes::default_panes, panes::restore);
         Self {
+            first_panes: config.panes.is_none(),
+            hidden_panes: Vec::new(),
+            resized_panes: None,
             config,
+            panes,
+            reveal: None,
             library,
             queue,
             playing_from: None,
@@ -204,7 +229,7 @@ impl UnAmpApp {
             reorder: Reorder::default(),
             seek_drag: None,
             window_title: String::new(),
-            min_width: None,
+            min_size: None,
         }
     }
 
@@ -302,6 +327,7 @@ impl UnAmpApp {
                         self.playlist.open(saved, tracks);
                         self.config.list_tab = ListTab::Playlist;
                         self.config.show_playlist = true;
+                        self.reveal = Some(Item::Playlist);
                     }
                     self.find_tracks(root.as_deref(), ctx);
                 }
@@ -524,10 +550,13 @@ impl UnAmpApp {
             Command::ToggleRemaining => self.config.show_remaining = !self.config.show_remaining,
             Command::OpenWindow(w) => *self.window_open(w) = true,
             Command::CloseWindow(w) => *self.window_open(w) = false,
-            Command::ToggleWindow(w) => {
-                let open = self.window_open(w);
-                *open = !*open;
-            }
+            Command::ToggleWindow(w) => match self.behind_another_tab(w) {
+                Some(item) => self.reveal = Some(item),
+                None => {
+                    let open = self.window_open(w);
+                    *open = !*open;
+                }
+            },
             Command::Playlist(action) => self.apply_playlist_action(action, ctx),
             Command::Queue(action) => self.apply_queue_action(action, ctx),
             Command::OpenPlaylist(saved) => self.playlists.open(saved, false),
@@ -573,6 +602,7 @@ impl UnAmpApp {
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.config.show_library = true;
+            self.reveal = Some(Item::Library);
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_BOX)));
         }
         if ctx.memory(|m| m.focused().is_some()) {
@@ -637,11 +667,16 @@ impl UnAmpApp {
         }
     }
 
-    fn show_player(&mut self, ui: &mut egui::Ui) {
+    /// `height` is the room it has: the cover and spectrum grow to fill it,
+    /// with the seek bar and buttons at the bottom. Without it they're the
+    /// size they are in the floating window.
+    fn show_player(&mut self, ui: &mut egui::Ui, height: Option<f32>) {
         let ctx = ui.ctx().clone();
-        ui.set_width(STACK_WIDTH);
         ui.horizontal(|ui| {
-            let cover = self.show_art(ui);
+            // As big as fits, leaving the controls beside it the width they need.
+            let beside = PLAYER_MIN_WIDTH - ART_SIZE;
+            let art = height.map_or(ART_SIZE, |h| (h - 1.0).min(ui.available_width() - beside).max(ART_SIZE));
+            let cover = self.show_art(ui, art);
             if self.engine.current().is_some() {
                 let cover = cover.on_hover_text("Double-click for song info");
                 if cover.interact(egui::Sense::click()).double_clicked() {
@@ -649,6 +684,10 @@ impl UnAmpApp {
                 }
             }
             ui.vertical(|ui| {
+                // What's left over, going by the last frame's height without it.
+                let key = ui.id().with("player_height");
+                let natural = ui.data(|d| d.get_temp::<f32>(key));
+                let spare = height.zip(natural).map_or(0.0, |(h, n)| (h - n - 1.0).max(0.0));
                 let title = self
                     .now_playing_title()
                     .unwrap_or_else(|| "Player".to_string());
@@ -660,7 +699,7 @@ impl UnAmpApp {
                 );
                 ui.add_space(2.0);
 
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     // The main window's classic EQ / PL toggles, plus the library.
                     let toggles = [
                         (Window::Equalizer, "EQ", "Equalizer"),
@@ -686,9 +725,14 @@ impl UnAmpApp {
                     ui.add_space(6.0);
                     // The spectrum gives way to what's beside it.
                     let info_left = right - button_width - gap - info_width;
-                    let spectrum = (info_left - gap - ui.cursor().left()).clamp(80.0, 176.0);
+                    let room = (info_left - gap - ui.cursor().left()).max(80.0);
+                    let spectrum = match height {
+                        // Down to the bottom of the buttons, and all that's spare.
+                        Some(_) => egui::vec2(room, 3.0 * ui.spacing().interact_size.y + 4.0 + spare),
+                        None => egui::vec2(room.min(176.0), 48.0),
+                    };
                     self.visualizer
-                        .show(ui, egui::vec2(spectrum, 48.0), &self.palette)
+                        .show(ui, spectrum, &self.palette)
                         .on_hover_text("Spectrum analyzer");
                     ui.add_space(gap - ui.spacing().item_spacing.x);
                     self.show_stream_info(ui);
@@ -698,13 +742,22 @@ impl UnAmpApp {
                         for (window, label, hint) in toggles {
                             let open = *self.window_open(window);
                             let size = egui::vec2(button_width, ui.spacing().interact_size.y);
-                            if ui
-                                .add_sized(size, egui::Button::selectable(open, label))
-                                .on_hover_text(hint)
-                                .clicked()
-                            {
-                                self.apply(Command::ToggleWindow(window), &ctx);
-                            }
+                            // Open, but there's no room for it.
+                            let hidden = self.in_panes()
+                                && open
+                                && window_items(window)
+                                    .iter()
+                                    .all(|i| self.hidden_panes.contains(i) || !self.panes.contains(*i));
+                            ui.add_enabled_ui(!hidden, |ui| {
+                                if ui
+                                    .add_sized(size, egui::Button::selectable(open && !hidden, label))
+                                    .on_hover_text(hint)
+                                    .on_disabled_hover_text(format!("{hint}: make the window bigger to see it"))
+                                    .clicked()
+                                {
+                                    self.apply(Command::ToggleWindow(window), &ctx);
+                                }
+                            });
                         }
                     });
                 });
@@ -712,16 +765,21 @@ impl UnAmpApp {
                 self.show_seek_bar(ui);
                 ui.add_space(4.0);
                 self.show_transport(ui, &ctx);
+                let now = ui.min_rect().height() - spare;
+                if height.is_some() && natural.is_none_or(|n| (n - now).abs() > 0.5) {
+                    ui.data_mut(|d| d.insert_temp(key, now));
+                    ctx.request_repaint();
+                }
             });
         });
     }
 
-    fn show_art(&self, ui: &mut egui::Ui) -> egui::Response {
-        let size = egui::vec2(ART_SIZE, ART_SIZE);
+    fn show_art(&self, ui: &mut egui::Ui, edge: f32) -> egui::Response {
+        let size = egui::vec2(edge, edge);
         match &self.art {
             Some(tex) => {
                 let img_size = tex.size_vec2();
-                let scale = (ART_SIZE / img_size.x).min(ART_SIZE / img_size.y);
+                let scale = (edge / img_size.x).min(edge / img_size.y);
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let draw = egui::Rect::from_center_size(rect.center(), img_size * scale);
                 ui.painter().image(
@@ -744,7 +802,7 @@ impl UnAmpApp {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "\u{1F3B5}",
-                    egui::FontId::proportional(48.0),
+                    egui::FontId::proportional(edge * 0.36),
                     visuals.weak_text_color(),
                 );
                 resp
@@ -1529,6 +1587,11 @@ impl UnAmpApp {
             window(Window::Library, "Media Library", self.config.show_library),
             window(Window::Waveform, "Waveform", self.config.show_waveform),
         ];
+        if self.in_panes() {
+            // The Playlist window's two lists are tabs of their own.
+            let part = |item, label| Entry::item(label, M::Pane(item)).check(self.panes.contains(item));
+            windows.splice(2..3, [part(Item::Queue, "Queue"), part(Item::Playlist, "Playlist")]);
+        }
         if self.classic.is_some() {
             let open = self.config.list_tab == ListTab::Playlist;
             windows.push(Entry::item("Playlist Editor", M::PlaylistEditor).check(open));
@@ -1587,12 +1650,16 @@ impl UnAmpApp {
                     ListTab::Playlist => ListTab::Queue,
                 };
             }
+            MenuAction::Pane(item) => self.toggle_pane(item),
             MenuAction::ResetLayout => {
+                self.panes = panes::default_panes();
                 ctx.memory_mut(|m| m.reset_areas());
                 self.config.show_player = true;
                 self.config.show_equalizer = true;
                 self.config.show_playlist = true;
                 self.config.show_library = true;
+                // Part of the panes' default layout; floating, it's left as it is.
+                self.config.show_waveform |= self.in_panes();
             }
             MenuAction::TileWindows => self.config.tile_windows = !self.config.tile_windows,
             MenuAction::SnapToGrid => {
@@ -1851,9 +1918,202 @@ impl UnAmpApp {
         }));
     }
 
-    /// The Player, Equalizer, Playlist, Waveform and Media Library windows
-    /// (or the classic stack in their place), floating on the desktop or,
-    /// in tiled mode, pinned into a layout that fills it (see ADR-0022):
+    /// Whether the parts are in the pane area: tiled, without a classic skin.
+    fn in_panes(&self) -> bool {
+        self.config.tile_windows && self.classic.is_none()
+    }
+
+    /// The tab to bring forward when `window` is open but behind another tab.
+    fn behind_another_tab(&self, window: Window) -> Option<Item> {
+        if !self.in_panes() {
+            return None;
+        }
+        let items = window_items(window);
+        let visible = self.panes.visible();
+        if items.iter().any(|i| visible.contains(i)) {
+            return None;
+        }
+        items.iter().copied().find(|i| self.panes.contains(*i))
+    }
+
+    /// Brings the panes in line with which windows are open, which the
+    /// menus, the player's buttons and classic skins change.
+    fn sync_panes(&mut self) {
+        if std::mem::take(&mut self.first_panes) {
+            self.config.show_waveform = true;
+        }
+        for window in [Window::Player, Window::Equalizer, Window::Playlist, Window::Library, Window::Waveform] {
+            let open = *self.window_open(window);
+            let items = window_items(window);
+            if !open {
+                items.iter().for_each(|i| self.panes.remove(*i));
+            } else if !items.iter().any(|i| self.panes.contains(*i)) {
+                items.iter().for_each(|i| panes::open(&mut self.panes, *i));
+                self.panes.show(items[0]);
+            }
+        }
+        if let Some(item) = self.reveal.take() {
+            if !self.panes.contains(item) {
+                panes::open(&mut self.panes, item);
+            }
+            self.panes.show(item);
+        }
+    }
+
+    /// Notes which windows the panes hold, after a tab opens or closes.
+    fn note_open_panes(&mut self) {
+        for window in [Window::Player, Window::Equalizer, Window::Playlist, Window::Library, Window::Waveform] {
+            let open = window_items(window).iter().any(|i| self.panes.contains(*i));
+            *self.window_open(window) = open;
+        }
+    }
+
+    fn toggle_pane(&mut self, item: Item) {
+        if self.panes.contains(item) {
+            self.panes.remove(item);
+        } else {
+            panes::open(&mut self.panes, item);
+        }
+        self.note_open_panes();
+    }
+
+    /// The tiled layout: Patina's pane area, filling the window.
+    fn show_panes(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.sync_panes();
+        let size = ui.max_rect().size();
+        let chrome = ctx.content_rect().size() - size;
+        self.set_min_size(ctx, chrome + panes::least_size(&self.panes));
+        // What fits, over the user's layout, which stays as it is.
+        let gap = ui.visuals().widgets.noninteractive.bg_stroke.width.max(1.0);
+        panes::settle(&mut self.panes, size, gap);
+        let arranged = panes::arrange(&self.panes, size, gap, self.resized_panes.as_ref());
+        self.hidden_panes = arranged
+            .hidden
+            .iter()
+            .filter_map(|id| self.panes.pane(*id))
+            .flat_map(|p| p.items.iter().copied())
+            .collect();
+        // Tabs and panes are only moved about in the whole layout.
+        let movable = !arranged.is_compact();
+        let mut shown = self.panes.clone();
+        shown.tree = arranged.tree.clone();
+        if matches!(shown.tree, patina::panes::Node::Leaf(_)) {
+            // Nothing to tell a lone pane apart from: no border.
+            shown.active = u64::MAX;
+        }
+        let dragging_tracks = egui::DragAndDrop::has_payload_of_type::<library::Dragged>(ctx);
+        let area = PaneArea::begin(ui, "unamp_panes", &mut shown);
+        self.panes.activate(shown.active);
+        for &(id, rect) in area.tiles() {
+            let mut ui = area.pane_ui(ui, id, rect);
+            let Some(pane) = self.panes.pane(id).cloned() else {
+                continue;
+            };
+            if pane.items.is_empty() {
+                ui.centered_and_justified(|ui| ui.weak("Open something from the Windows menu"));
+                continue;
+            }
+            let titles: Vec<String> = pane.items.iter().map(|i| self.pane_title(*i)).collect();
+            let mut split = None;
+            let mut menu = |ui: &mut egui::Ui, i: usize| {
+                for (label, dir) in [("Split Right", Dir::Right), ("Split Down", Dir::Down)] {
+                    if ui.add_enabled(movable && pane.items.len() > 1, egui::Button::new(label)).clicked() {
+                        split = Some((pane.items[i], dir));
+                        ui.close();
+                    }
+                }
+            };
+            let bar = PaneTabs::new(&titles, pane.shown)
+                .id_salt(("unamp_pane", id))
+                .tab_menu(&mut menu)
+                .show(&mut ui);
+            for (tab, item) in bar.tabs.iter().zip(&pane.items) {
+                if movable && tab.drag_started() {
+                    area.drag_tab(&ui, *item);
+                }
+                // Dragging tracks over a list's tab opens it, to drop them there.
+                let list = matches!(item, Item::Queue | Item::Playlist);
+                if dragging_tracks && list && ui.rect_contains_pointer(tab.rect) {
+                    self.panes.show(*item);
+                }
+            }
+            if movable && bar.bar.drag_started() {
+                area.drag_pane(&ui, id);
+            }
+            match bar.action {
+                Some(PaneTabAction::Show(i)) => self.panes.show(pane.items[i]),
+                Some(action) => {
+                    for i in action.closes(pane.items.len()) {
+                        self.panes.remove(pane.items[i]);
+                    }
+                    self.note_open_panes();
+                }
+                None => {}
+            }
+            if let Some((item, dir)) = split {
+                self.panes.show(item);
+                self.panes.split(dir);
+            }
+            if let Some(item) = pane.shown() {
+                egui::Frame::new().inner_margin(10).show(&mut ui, |ui| {
+                    // Ids by part, so its scrolling and sizes stay as it moves about.
+                    ui.push_id(item as u8, |ui| self.show_pane(ui, ctx, item));
+                });
+            }
+        }
+        let dropped = area.end(ui, &mut shown).moved;
+        if dropped {
+            self.panes = shown;
+        } else if shown.tree != arranged.tree
+            && !panes::fixed_height_dragged(&self.panes, &arranged.tree, &shown.tree)
+        {
+            if arranged.rearranged {
+                self.resized_panes = Some(shown.tree);
+            } else {
+                panes::keep_sizes(&mut self.panes.tree, &arranged.tree, &shown.tree);
+            }
+        }
+    }
+
+    fn pane_title(&self, item: Item) -> String {
+        let count = |n: usize| if n == 0 { String::new() } else { format!(" ({n})") };
+        match item {
+            Item::Player => "Player".into(),
+            Item::Equalizer => "Equalizer".into(),
+            Item::Queue => format!("Queue{}", count(self.queue.tracks().len())),
+            Item::Playlist => format!("Playlist{}", count(self.playlist.tracks().len())),
+            Item::Library => "Media Library".into(),
+            Item::Waveform => "Waveform".into(),
+        }
+    }
+
+    fn show_pane(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, item: Item) {
+        let size = ui.available_size();
+        match item {
+            Item::Player => {
+                egui::ScrollArea::both().show(ui, |ui| {
+                    ui.set_width(size.x.max(PLAYER_MIN_WIDTH));
+                    self.show_player(ui, Some(size.y));
+                });
+            }
+            Item::Equalizer => {
+                egui::ScrollArea::both().show(ui, |ui| {
+                    ui.set_width(size.x.max(PLAYER_MIN_WIDTH));
+                    // The curve takes what the sliders leave.
+                    let curve = (size.y - EQ_CONTROLS_HEIGHT).max(EQ_CURVE_HEIGHT);
+                    self.show_equalizer(ui, curve);
+                });
+            }
+            Item::Queue => self.show_queue(ui, ctx),
+            Item::Playlist => self.show_playlist_view(ui, ctx),
+            Item::Library => self.show_library(ui, ctx),
+            Item::Waveform => self.show_waveform(ui, ctx),
+        }
+    }
+
+    /// The Player, Equalizer, Playlist, Waveform and Media Library windows,
+    /// floating on the desktop, or a classic skin's stack in their place. With
+    /// a classic skin in tiled mode they're pinned into a layout that fills it (see ADR-0022):
     /// the stack down the left, the library on the right with the waveform
     /// under it. Tiled windows are the same windows, so they look the same.
     fn show_windows(&mut self, ctx: &egui::Context, desktop: egui::Rect) {
@@ -1879,7 +2139,7 @@ impl UnAmpApp {
         // gaps, and the column.
         let chrome = ctx.content_rect().width() - desktop.width();
         let least = if stack_open || !side_open { column } else { LIBRARY_MIN_WIDTH };
-        self.set_min_width(ctx, chrome + 2.0 * TILE_GAP + least);
+        self.set_min_size(ctx, egui::vec2(chrome + 2.0 * TILE_GAP + least, MIN_HEIGHT));
         let right = egui::Rect::from_min_max(
             egui::pos2(
                 if stack_open {
@@ -1917,55 +2177,39 @@ impl UnAmpApp {
                 self.config.list_tab = ListTab::Queue;
             }
         } else {
-            let mut y = area.top();
             let mut open = self.config.show_player;
-            let window = egui::Window::new("Player").open(&mut open).resizable(false);
-            let window = match tiled {
-                true => pinned(window, ctx).fixed_pos(area.left_top()),
-                false => window.default_pos([left, top]).constrain_to(desktop),
-            };
-            if let Some(rect) = self.show_window(ctx, "player_window", window, false, |app, ui| {
-                app.show_player(ui)
-            }) {
-                y = rect.bottom() + TILE_GAP;
-            }
+            let window = egui::Window::new("Player")
+                .open(&mut open)
+                .resizable(false)
+                .default_pos([left, top])
+                .constrain_to(desktop);
+            self.show_window(ctx, "player_window", window, false, |app, ui| {
+                ui.set_width(STACK_WIDTH);
+                app.show_player(ui, None)
+            });
             self.config.show_player = open;
 
             let mut open = self.config.show_equalizer;
             let window = egui::Window::new("Equalizer")
                 .open(&mut open)
-                .resizable(false);
-            let window = match tiled {
-                true => pinned(window, ctx).fixed_pos([area.left(), y]),
-                false => window
-                    .default_pos([left, top + 200.0])
-                    .constrain_to(desktop),
-            };
-            if let Some(rect) =
-                self.show_window(ctx, "equalizer_window", window, false, |app, ui| {
-                    app.show_equalizer(ui)
-                })
-            {
-                y = rect.bottom() + TILE_GAP;
-            }
+                .resizable(false)
+                .default_pos([left, top + 200.0])
+                .constrain_to(desktop);
+            self.show_window(ctx, "equalizer_window", window, false, |app, ui| {
+                ui.set_width(STACK_WIDTH);
+                app.show_equalizer(ui, EQ_CURVE_HEIGHT)
+            });
             self.config.show_equalizer = open;
 
             let mut open = self.config.show_playlist;
-            let window = egui::Window::new("Playlist").open(&mut open);
-            let window = match tiled {
-                // The rest of the column.
-                true => pinned(window, ctx).fixed_rect(egui::Rect::from_min_max(
-                    egui::pos2(area.left(), y),
-                    egui::pos2(area.left() + column, area.bottom().max(y + 120.0)),
-                )),
-                false => window
-                    .resizable(true)
-                    .default_pos([left, top + 500.0])
-                    // Window frame included, so it lines up with the fixed-width stack above.
-                    .default_size([STACK_WIDTH + 14.0, 220.0])
-                    .min_size([320.0, 120.0])
-                    .constrain_to(desktop),
-            };
+            let window = egui::Window::new("Playlist")
+                .open(&mut open)
+                .resizable(true)
+                .default_pos([left, top + 500.0])
+                // Window frame included, so it lines up with the fixed-width stack above.
+                .default_size([STACK_WIDTH + 14.0, 220.0])
+                .min_size([320.0, 120.0])
+                .constrain_to(desktop);
             self.show_window(ctx, "playlist_window", window, true, |app, ui| {
                 app.show_lists(ui, ctx)
             });
@@ -2040,14 +2284,12 @@ impl UnAmpApp {
         self.config.show_library = open;
     }
 
-    /// Asks for the window's least size when its width has changed.
-    fn set_min_width(&mut self, ctx: &egui::Context, width: f32) {
-        let width = width.ceil();
-        if self.min_width != Some(width) {
-            self.min_width = Some(width);
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
-                width, MIN_HEIGHT,
-            )));
+    /// Asks for the window's least size when it has changed.
+    fn set_min_size(&mut self, ctx: &egui::Context, size: egui::Vec2) {
+        let size = size.ceil();
+        if self.min_size != Some(size) {
+            self.min_size = Some(size);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
         }
     }
 
@@ -2125,8 +2367,7 @@ impl UnAmpApp {
         }
     }
 
-    fn show_equalizer(&mut self, ui: &mut egui::Ui) {
-        ui.set_width(STACK_WIDTH);
+    fn show_equalizer(&mut self, ui: &mut egui::Ui, curve_height: f32) {
         let before = self.eq.snapshot();
         let mut snap = before;
         let mut commands = Vec::new();
@@ -2151,6 +2392,7 @@ impl UnAmpApp {
         let sample_rate = self.engine.tap().lock().map(|t| t.sample_rate).unwrap_or(0);
         eq_curve(
             ui,
+            curve_height,
             &snap,
             if sample_rate > 0 {
                 sample_rate as f32
@@ -2201,9 +2443,9 @@ fn eq_slider(ui: &mut egui::Ui, value: &mut f32, label: &str) {
 }
 
 /// The equalizer's actual frequency response, 20 Hz – 20 kHz on a log axis.
-fn eq_curve(ui: &mut egui::Ui, snap: &EqSnapshot, sample_rate: f32) {
+fn eq_curve(ui: &mut egui::Ui, height: f32, snap: &EqSnapshot, sample_rate: f32) {
     let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let visuals = ui.visuals();
     let painter = ui.painter_at(rect);
     painter.rect_filled(
@@ -2458,9 +2700,18 @@ impl eframe::App for UnAmpApp {
         let tiled = self.config.tile_windows;
         let snapping = self.config.snap_to_grid && !tiled;
         let dragging = ctx.dragged_id().is_some();
+        let in_panes = self.in_panes();
+        // Panes go edge to edge.
+        let central = egui::Frame::central_panel(ui.style());
+        let central = if in_panes { central.inner_margin(0) } else { central };
         // The desktop the windows float on, or that the tiles fill.
         let desktop = egui::CentralPanel::default()
+            .frame(central)
             .show(ui, |ui| {
+                if in_panes {
+                    self.show_panes(ui, ctx);
+                    return;
+                }
                 // A whisper of the text colour over the background, so the
                 // watermark stays faint whatever the skin's contrast.
                 let visuals = ui.visuals();
@@ -2479,7 +2730,9 @@ impl eframe::App for UnAmpApp {
             })
             .response
             .rect;
-        self.show_windows(ctx, desktop);
+        if !in_panes {
+            self.show_windows(ctx, desktop);
+        }
         self.snapper
             .finish(ctx, desktop.min + egui::vec2(10.0, 10.0), snapping);
 
@@ -2525,6 +2778,9 @@ impl eframe::App for UnAmpApp {
         self.poll_playlists(&egui::Context::default());
         self.save_session();
         self.config.browse_path = Some(self.library.current_dir.clone());
+        if !self.first_panes {
+            self.config.panes = Some(self.panes.entry(Some));
+        }
         self.config.save();
     }
 }
@@ -2535,6 +2791,8 @@ enum MenuAction {
     Do(Command),
     SystemTitleBar,
     PlaylistEditor,
+    /// Open or close a tab of the pane area.
+    Pane(Item),
     ResetLayout,
     TileWindows,
     SnapToGrid,
@@ -2543,6 +2801,17 @@ enum MenuAction {
     ReloadSkins,
     CopySkins,
     OpenSkinsFolder,
+}
+
+/// The tabs a window is in the pane area.
+fn window_items(window: Window) -> &'static [Item] {
+    match window {
+        Window::Player => &[Item::Player],
+        Window::Equalizer => &[Item::Equalizer],
+        Window::Playlist => &[Item::Queue, Item::Playlist],
+        Window::Library => &[Item::Library],
+        Window::Waveform => &[Item::Waveform],
+    }
 }
 
 /// Where the classic-skin windows go.
