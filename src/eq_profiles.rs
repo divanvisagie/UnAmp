@@ -171,7 +171,7 @@ pub fn menu(
                         let to_trimmed = to.trim().to_string();
                         let valid = !to_trimmed.is_empty()
                             && (to_trimmed == *name || !profiles.by_name.contains_key(&to_trimmed));
-                        let mut edit = egui::TextEdit::singleline(to).desired_width(110.0);
+                        let mut edit = patina::dialog::text_edit(ui, to).desired_width(110.0);
                         if !valid {
                             edit = edit.text_color(ui.visuals().error_fg_color);
                         }
@@ -213,7 +213,8 @@ pub fn menu(
     ui.separator();
     let mut draft: String = ui.data_mut(|d| d.get_temp(draft_id)).unwrap_or_default();
     ui.horizontal(|ui| {
-        let edit = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("Save as…").desired_width(110.0));
+        let edit = patina::dialog::text_edit(ui, &mut draft).hint_text("Save as…").desired_width(110.0);
+        let edit = ui.add(edit);
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let name = draft.trim();
         let exists = profiles.by_name.contains_key(name);

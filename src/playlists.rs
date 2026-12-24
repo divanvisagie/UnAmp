@@ -247,7 +247,7 @@ impl Playlists {
             } else if resp.clicked() {
                 command = Some(Command::OpenPlaylist(saved.clone()));
             }
-            resp.context_menu(|ui| {
+            patina::menu::context(&resp, |ui| {
                 if ui.button("\u{25B6} Play").clicked() {
                     command = Some(Command::PlayPlaylist(saved.clone()));
                 }
@@ -341,7 +341,7 @@ pub const LIBRARY_HINT: &str =
 /// A name being typed, given the keys when it first shows. True on Enter.
 fn name_field(ui: &mut egui::Ui, name: &mut String, focused: &mut bool) -> bool {
     ui.add_space(8.0);
-    let resp = ui.add(egui::TextEdit::singleline(name).hint_text("Name").desired_width(f32::INFINITY));
+    let resp = ui.add(patina::dialog::text_edit(ui, name).hint_text("Name").desired_width(f32::INFINITY));
     if !std::mem::replace(focused, true) {
         resp.request_focus();
     }
@@ -352,7 +352,8 @@ fn name_field(ui: &mut egui::Ui, name: &mut String, focused: &mut bool) -> bool 
 fn buttons(ui: &mut egui::Ui, action: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(12.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let go = ui.add_enabled(enabled, egui::Button::new(action)).clicked();
+        patina::dialog::buttons(ui);
+        let go = ui.add_enabled(enabled, patina::dialog::primary(ui, action)).clicked();
         (go, ui.button("Cancel").clicked())
     })
     .inner

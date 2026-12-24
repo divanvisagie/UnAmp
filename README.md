@@ -99,7 +99,7 @@ The classic bottom row, with nothing focused:
 
 UnAmp starts with egui's stock look; pick another from the **Skins** menu.
 
-- **TOML skins** recolour everything. Steam Classic, Dark Orange, Calendar and Notebook come built
+- **TOML skins** recolour everything. Steam Classic, Dark Orange, Everforest Dark and others come built
   in from [Patina](https://github.com/Sector-F-Labs/patina), the frame and skin format UnAmp shares
   with Photograph and other apps. Write your own in `~/.config/unamp/skins/`, or use **Skins → Copy built-in skins to folder** for an
   annotated one to edit.

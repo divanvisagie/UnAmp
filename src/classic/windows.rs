@@ -316,6 +316,7 @@ pub fn show_eq(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, out: &mut Ve
 
     let presets = button(ui, skin, &p, o, id.with("presets"), Bmp::Eqmain, [217.0, 18.0], [44, 12], [224, 164], [224, 176]);
     egui::Popup::menu(&presets)
+        .style(patina::menu::style)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             eq_profiles::menu(ui, v.eq_profiles, v.eq_profile, &mut snap, out);
@@ -440,7 +441,7 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
         }
     }
     // Right-click acts on the row under the pointer (selected just above).
-    list_resp.context_menu(|ui| {
+    patina::menu::context(&list_resp, |ui| {
         let Some(index) = skin.playlist_selected.filter(|&i| i < v.tracks.len()) else {
             ui.close();
             return;

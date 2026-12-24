@@ -527,8 +527,9 @@ impl Library {
     }
 
     /// Renders the left-hand sidebar: locations, the saved playlists (drawn
-    /// by `playlists`), path bar, subfolders.
-    pub fn show_sidebar(&mut self, ui: &mut egui::Ui, playlists: impl FnOnce(&mut egui::Ui)) {
+    /// by `playlists`), path bar, subfolders. Returns a folder to use as a
+    /// library, if one was picked in the tree.
+    pub fn show_sidebar(&mut self, ui: &mut egui::Ui, playlists: impl FnOnce(&mut egui::Ui)) -> Option<PathBuf> {
         // Long folder or share names are cut short with "…" (the full path
         // is on hover) instead of widening the window over its neighbours.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -665,7 +666,7 @@ impl Library {
             }
 
             let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.path_edit)
+                patina::dialog::text_edit(ui, &mut self.path_edit)
                     .desired_width(ui.available_width())
                     .font(egui::TextStyle::Monospace),
             );
@@ -705,7 +706,13 @@ impl Library {
             _ if !local => Path::new(""),
             _ => &self.current_dir,
         };
-        if let Some(path) = self.tree.show(ui, highlight) {
+        let mut library = None;
+        let mut menu = |ui: &mut egui::Ui, path: &Path, _folder: bool| {
+            if ui.button(USE_AS_LIBRARY).on_hover_text(LIBRARY_HINT).clicked() {
+                library = Some(path.to_path_buf());
+            }
+        };
+        if let Some(path) = self.tree.show_with_menu(ui, highlight, &mut menu) {
             nav_to = Some(path);
         }
 
@@ -721,6 +728,7 @@ impl Library {
         if let Some(uri) = unmount {
             self.network.unmount(&uri);
         }
+        library
     }
 
     /// The network's servers or a server's shares, as rows: a server opens
@@ -811,11 +819,8 @@ impl Library {
                                 let mut field =
                                     |ui: &mut egui::Ui, label: &str, text: &mut String, password: bool| {
                                         ui.label(label);
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(text)
-                                                .password(password)
-                                                .desired_width(260.0),
-                                        );
+                                        let edit = patina::dialog::text_edit(ui, text);
+                                        let resp = ui.add(edit.password(password).desired_width(260.0));
                                         if focus && (text.is_empty() || password) {
                                             resp.request_focus();
                                             focus = false;
@@ -853,7 +858,8 @@ impl Library {
                     });
                     ui.add_space(12.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Connect").clicked()
+                        patina::dialog::buttons(ui);
+                        if ui.add(patina::dialog::primary(ui, "Connect")).clicked()
                             || ui.input(|i| i.key_pressed(egui::Key::Enter))
                         {
                             answer = Some(network::Answer::Password {
@@ -871,6 +877,7 @@ impl Library {
                 }
                 network::AskKind::Question(choices) => {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        patina::dialog::buttons(ui);
                         for (i, choice) in choices.iter().enumerate().rev() {
                             if ui.button(choice).clicked() {
                                 answer = Some(network::Answer::Choice(i));
@@ -946,7 +953,7 @@ impl Library {
                             if resp.clicked() {
                                 open_folder = Some(path.clone());
                             }
-                            resp.context_menu(|ui| {
+                            patina::menu::context(&resp, |ui| {
                                 if ui.button("\u{1F4C2} Open").clicked() {
                                     open_folder = Some(path.clone());
                                 }
@@ -967,7 +974,7 @@ impl Library {
                             if resp.double_clicked() {
                                 action = Some(TrackAction::PlayAlbum(section.tracks.clone()));
                             }
-                            resp.context_menu(|ui| {
+                            patina::menu::context(&resp, |ui| {
                                 if ui.button("\u{25B6} Play album").clicked() {
                                     action = Some(TrackAction::PlayAlbum(section.tracks.clone()));
                                 }
@@ -1014,7 +1021,7 @@ impl Library {
                             focus = track.path.parent().map(Path::to_path_buf);
                         }
                     }
-                    resp.context_menu(|ui| {
+                    patina::menu::context(&resp, |ui| {
                         if ui.button("\u{25B6} Play").clicked() {
                             action = Some(TrackAction::Play(index));
                         }

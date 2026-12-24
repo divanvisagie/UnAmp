@@ -73,7 +73,7 @@ pub fn show(
                     if resp.double_clicked() {
                         action = Some(Action::Play(index));
                     }
-                    resp.context_menu(|ui| {
+                    patina::menu::context(&resp, |ui| {
                         if ui.button("\u{25B6} Play").clicked() {
                             action = Some(Action::Play(index));
                         }

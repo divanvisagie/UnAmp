@@ -25,7 +25,10 @@ use crate::skin::{self, Palette, Skin};
 use crate::track_list;
 use crate::visualizer::Visualizer;
 use crate::waveform::{self, WaveColors, Waveforms};
+use patina::dropdown::Dropdown;
 use patina::frame::{self, TitleBar};
+use patina::menu::{Entry, Menus, Role};
+use patina::pane_tabs::{PaneTabAction, PaneTabs};
 
 const SIDEBAR_WIDTH: f32 = 200.0;
 const ART_SIZE: f32 = 132.0;
@@ -559,16 +562,11 @@ impl UnAmpApp {
         self.engine.set_volume(effective_volume(&self.config));
     }
 
+    /// Keys that aren't a menu item's, which the menus handle.
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
-            self.apply(Command::Quit, ctx);
-        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.config.show_library = true;
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_BOX)));
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
-            self.apply(Command::SaveOpenPlaylist, ctx);
         }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
@@ -888,7 +886,8 @@ impl UnAmpApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().slider_width = 90.0;
+                // Leaves room for the mute button, whatever the skin's padding.
+                ui.spacing_mut().slider_width = (ui.available_width() - 36.0).clamp(30.0, 90.0);
                 // Muted shows as 0; the level underneath is kept for unmuting.
                 let mut shown = effective_volume(&self.config);
                 let resp = ui.add(
@@ -935,9 +934,12 @@ impl UnAmpApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let playlists = &mut self.playlists;
-                        self.library.show_sidebar(ui, |ui| {
+                        let library = self.library.show_sidebar(ui, |ui| {
                             command = playlists.show_sidebar(ui, opened.as_ref(), folder.as_deref());
                         });
+                        if let Some(folder) = library {
+                            command = Some(Command::UseAsLibrary(folder));
+                        }
                     });
             });
         if let Some(command) = command {
@@ -970,15 +972,15 @@ impl UnAmpApp {
                     search.clear();
                 }
                 let hint = format!(
-                    "\u{1F50D} Search {}  (Ctrl+F)",
+                    "\u{1F50D} Search {}",
                     self.library.tree.root_label()
                 );
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut search.query)
-                        .id(egui::Id::new(SEARCH_BOX))
-                        .hint_text(hint)
-                        .desired_width(ui.available_width()),
-                );
+                let edit = patina::dialog::text_edit(ui, &mut search.query)
+                    .id(egui::Id::new(SEARCH_BOX))
+                    .hint_text(hint)
+                    .desired_width(ui.available_width());
+                let resp = ui.add(edit);
+                patina::dialog::shortcut_hint(ui, &resp, search.query.is_empty(), "Ctrl+F");
                 if resp.changed() {
                     search.edited(now);
                 }
@@ -1020,12 +1022,12 @@ impl UnAmpApp {
                 let has_tracks = !self.library.visible_tracks().is_empty();
                 let what = if searching { "results" } else { "folder" };
                 ui.add_enabled_ui(has_tracks, |ui| {
-                    ui.menu_button(format!("\u{2795} Add {what} \u{23F7}"), |ui| {
-                        if ui.button("to queue").clicked() {
+                    Dropdown::new("add_tracks", format!("Add {what}")).show(ui, |ui| {
+                        if ui.button(library::ADD_TO_QUEUE).clicked() {
                             self.queue
                                 .append(self.library.visible_tracks().iter().cloned());
                         }
-                        if ui.button("to playlist").clicked() {
+                        if ui.button(library::ADD_TO_PLAYLIST).clicked() {
                             self.playlist
                                 .append(self.library.visible_tracks().iter().cloned());
                         }
@@ -1131,40 +1133,30 @@ impl UnAmpApp {
     /// The Playlist window: what's playing on one tab, and the playlist
     /// being put together on the other.
     fn show_lists(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            let count = |n: usize| if n == 0 { String::new() } else { format!(" ({n})") };
-            // Dragging tracks over a tab opens it, to drop them there.
-            let dragging = egui::DragAndDrop::has_payload_of_type::<library::Dragged>(ctx);
-            for (tab, label, hint) in [
-                (ListTab::Queue, format!("Queue{}", count(self.queue.tracks().len())), "What's playing, and what's next"),
-                (
-                    ListTab::Playlist,
-                    format!("Playlist{}", count(self.playlist.tracks().len())),
-                    "The playlist you're putting together. Playing something else doesn't change it",
-                ),
-            ] {
-                let resp = ui.selectable_label(self.config.list_tab == tab, label).on_hover_text(hint);
-                if resp.clicked() || (dragging && ui.rect_contains_pointer(resp.rect)) {
-                    self.config.list_tab = tab;
-                }
+        let count = |n: usize| if n == 0 { String::new() } else { format!(" ({n})") };
+        let titles = [
+            format!("Queue{}", count(self.queue.tracks().len())),
+            format!("Playlist{}", count(self.playlist.tracks().len())),
+        ];
+        let hints = [
+            "What's playing, and what's next",
+            "The playlist you're putting together. Playing something else doesn't change it",
+        ];
+        let tabs = [ListTab::Queue, ListTab::Playlist];
+        let shown = usize::from(self.config.list_tab == ListTab::Playlist);
+        let bar = PaneTabs::new(&titles, shown).id_salt("list_tabs").closable(false).show(ui);
+        if let Some(PaneTabAction::Show(i)) = bar.action {
+            self.config.list_tab = tabs[i];
+        }
+        // Dragging tracks over a tab opens it, to drop them there.
+        let dragging = egui::DragAndDrop::has_payload_of_type::<library::Dragged>(ctx);
+        for ((tab, resp), hint) in tabs.into_iter().zip(bar.tabs).zip(hints) {
+            if dragging && ui.rect_contains_pointer(resp.rect) {
+                self.config.list_tab = tab;
             }
-            if self.config.list_tab == ListTab::Queue {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let any = !self.queue.tracks().is_empty();
-                    if ui.add_enabled(any, egui::Button::new("Clear")).clicked() {
-                        self.queue.clear();
-                    }
-                    if ui
-                        .add_enabled(any, egui::Button::new("Add to playlist"))
-                        .on_hover_text("Add the whole queue to the playlist you're putting together")
-                        .clicked()
-                    {
-                        self.playlist.append(self.queue.tracks().to_vec());
-                    }
-                    track_summary(ui, self.queue.tracks());
-                });
-            }
-        });
+            resp.on_hover_text(hint);
+        }
+        ui.add_space(4.0);
         match self.config.list_tab {
             ListTab::Queue => self.show_queue(ui, ctx),
             ListTab::Playlist => self.show_playlist_view(ui, ctx),
@@ -1172,6 +1164,23 @@ impl UnAmpApp {
     }
 
     fn show_queue(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            let any = !self.queue.tracks().is_empty();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                patina::dialog::buttons(ui);
+                if ui.add_enabled(any, egui::Button::new("Clear")).clicked() {
+                    self.queue.clear();
+                }
+                if ui
+                    .add_enabled(any, egui::Button::new("Add to playlist"))
+                    .on_hover_text("Add the whole queue to the playlist you're putting together")
+                    .clicked()
+                {
+                    self.playlist.append(self.queue.tracks().to_vec());
+                }
+                track_summary(ui, self.queue.tracks());
+            });
+        });
         ui.separator();
         let queue = &self.queue;
         let playing = self.engine.state() != PlayState::Stopped;
@@ -1449,75 +1458,140 @@ impl UnAmpApp {
         }
     }
 
-    fn show_skins_menu(&mut self, ui: &mut egui::Ui) {
-        let mut chosen = None;
-        for skin in &self.skins {
-            let label = match &skin.author {
-                Some(author) if skin.path.is_some() => format!("{} — {author}", skin.name),
-                _ => skin.name.clone(),
-            };
-            let resp = ui.radio(self.config.skin == skin.name, label);
-            let resp = match &skin.path {
-                Some(path) => resp.on_hover_text(path.display().to_string()),
-                None => resp,
-            };
-            if resp.clicked() {
-                chosen = Some(skin.clone());
-            }
+    /// The menu bar, as data for Patina to draw. The items' shortcuts are
+    /// handled with them.
+    fn menus(&self) -> Menus<MenuAction> {
+        use MenuAction as M;
+        let key = |key| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+        let any = !self.playlist.tracks().is_empty();
+        let file = [
+            Entry::item("Save playlist", M::Do(Command::SaveOpenPlaylist))
+                .shortcut(key(egui::Key::S))
+                .enabled(any),
+            Entry::item("Save playlist as\u{2026}", M::Do(Command::SavePlaylistAs)).enabled(any),
+            Entry::separator(),
+            Entry::item("Quit", M::Do(Command::Quit)).shortcut(key(egui::Key::Q)).role(Role::Quit),
+        ];
+        let view = [Entry::item("System title bar", M::SystemTitleBar).check(self.config.system_title_bar)];
+
+        let window = |window, label, open| Entry::item(label, M::Do(Command::ToggleWindow(window))).check(open);
+        let mut windows = vec![
+            window(Window::Player, "Player", self.config.show_player),
+            window(Window::Equalizer, "Equalizer", self.config.show_equalizer),
+            window(Window::Playlist, "Playlist", self.config.show_playlist),
+            window(Window::Library, "Media Library", self.config.show_library),
+            window(Window::Waveform, "Waveform", self.config.show_waveform),
+        ];
+        if self.classic.is_some() {
+            let open = self.config.list_tab == ListTab::Playlist;
+            windows.push(Entry::item("Playlist Editor", M::PlaylistEditor).check(open));
         }
-        if let Some(skin) = chosen {
-            self.palette = skin::apply(&skin, ui.ctx());
-            self.classic = load_classic(&skin, ui.ctx(), &mut self.skin_errors);
-            self.config.skin = skin.name;
+        windows.extend([
+            Entry::separator(),
+            Entry::item("Reset layout", M::ResetLayout),
+            Entry::separator(),
+            Entry::item("Tile windows", M::TileWindows).check(self.config.tile_windows),
+            Entry::item("Snap to grid", M::SnapToGrid)
+                .check(self.config.snap_to_grid)
+                .enabled(!self.config.tile_windows),
+        ]);
+
+        let mut skins: Vec<_> = self
+            .skins
+            .iter()
+            .map(|skin| {
+                let label = match &skin.author {
+                    Some(author) if skin.path.is_some() => format!("{} \u{2014} {author}", skin.name),
+                    _ => skin.name.clone(),
+                };
+                Entry::item(label, M::Skin(skin.name.clone())).radio(self.config.skin == skin.name)
+            })
+            .collect();
+        skins.extend([Entry::separator(), Entry::item("Reload skins", M::ReloadSkins)]);
+        if skin::user_skins_dir().is_some() {
+            skins.extend([
+                Entry::item("Copy built-in skins to folder", M::CopySkins),
+                Entry::item("Open skins folder", M::OpenSkinsFolder),
+            ]);
         }
 
-        ui.separator();
-        if ui.button("Reload skins").clicked() {
-            self.reload_skins(ui.ctx());
-        }
-        if let Some(dir) = skin::user_skins_dir() {
-            if ui
-                .button("Copy built-in skins to folder")
-                .on_hover_text(
-                    "Puts editable copies in the skins folder; never overwrites existing files",
-                )
-                .clicked()
-            {
-                self.skin_notice = Some(match patina::skin::export_built_ins(&dir, patina::skin::BUILT_IN) {
-                    Ok(export) => {
-                        // The copies share the built-ins' names, so after a
-                        // reload they're the versions in use.
-                        self.reload_skins(ui.ctx());
-                        let mut parts = Vec::new();
-                        if !export.copied.is_empty() {
-                            parts.push(format!("Copied {}", export.copied.join(", ")));
-                        }
-                        if !export.skipped.is_empty() {
-                            parts.push(format!("kept your existing {}", export.skipped.join(", ")));
-                        }
-                        parts.join("; ")
-                    }
-                    Err(e) => format!("Couldn't copy skins: {e}"),
-                });
+        Menus::new()
+            .app_name("UnAmp")
+            .menu("File", file)
+            .menu("View", view)
+            .menu("Windows", windows)
+            .menu("Skins", skins)
+    }
+
+    fn apply_menu(&mut self, action: MenuAction, ctx: &egui::Context) {
+        match action {
+            MenuAction::Do(command) => self.apply(command, ctx),
+            MenuAction::SystemTitleBar => {
+                self.config.system_title_bar = !self.config.system_title_bar;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(self.config.system_title_bar));
             }
-            if ui
-                .button("Open skins folder")
-                .on_hover_text(dir.display().to_string())
-                .clicked()
-            {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = patina::open::path(&dir);
+            MenuAction::PlaylistEditor => {
+                self.config.list_tab = match self.config.list_tab {
+                    ListTab::Queue => ListTab::Playlist,
+                    ListTab::Playlist => ListTab::Queue,
+                };
+            }
+            MenuAction::ResetLayout => {
+                ctx.memory_mut(|m| m.reset_areas());
+                self.config.show_player = true;
+                self.config.show_equalizer = true;
+                self.config.show_playlist = true;
+                self.config.show_library = true;
+            }
+            MenuAction::TileWindows => self.config.tile_windows = !self.config.tile_windows,
+            MenuAction::SnapToGrid => {
+                self.config.snap_to_grid = !self.config.snap_to_grid;
+                if self.config.snap_to_grid {
+                    self.snapper.snap_all();
+                }
+            }
+            MenuAction::Skin(name) => {
+                if let Some(skin) = self.skins.iter().find(|s| s.name == name).cloned() {
+                    self.palette = skin::apply(&skin, ctx);
+                    self.classic = load_classic(&skin, ctx, &mut self.skin_errors);
+                    self.config.skin = skin.name;
+                }
+            }
+            MenuAction::ReloadSkins => {
+                self.skin_notice = None;
+                self.reload_skins(ctx);
+            }
+            MenuAction::CopySkins => self.copy_skins(ctx),
+            MenuAction::OpenSkinsFolder => {
+                if let Some(dir) = skin::user_skins_dir() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = patina::open::path(&dir);
+                }
             }
         }
-        if let Some(notice) = &self.skin_notice {
-            ui.label(egui::RichText::new(notice).weak());
-        }
-        if !self.skin_errors.is_empty() {
-            ui.separator();
-            for err in &self.skin_errors {
-                ui.colored_label(ui.visuals().error_fg_color, err);
+    }
+
+    /// Puts editable copies of the built-in skins in the skins folder.
+    fn copy_skins(&mut self, ctx: &egui::Context) {
+        let Some(dir) = skin::user_skins_dir() else {
+            return;
+        };
+        self.skin_notice = Some(match patina::skin::export_built_ins(&dir, patina::skin::BUILT_IN) {
+            Ok(export) => {
+                // The copies share the built-ins' names, so after a
+                // reload they're the versions in use.
+                self.reload_skins(ctx);
+                let mut parts = Vec::new();
+                if !export.copied.is_empty() {
+                    parts.push(format!("Copied {}", export.copied.join(", ")));
+                }
+                if !export.skipped.is_empty() {
+                    parts.push(format!("kept your existing {}", export.skipped.join(", ")));
+                }
+                parts.join("; ")
             }
-        }
+            Err(e) => format!("Couldn't copy skins: {e}"),
+        });
     }
 
     /// Writes the playlist and queue to disk if they changed since the last
@@ -2015,6 +2089,7 @@ impl UnAmpApp {
                 .button(format!("{current} ⏷"))
                 .on_hover_text("Presets and saved profiles");
             egui::Popup::menu(&button)
+                .style(patina::menu::style)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| eq_profiles::menu(ui, &self.eq_profiles, loaded, &mut snap, &mut commands));
             if ui.button("Reset").clicked() {
@@ -2251,82 +2326,17 @@ impl eframe::App for UnAmpApp {
                 // Menus on the left. The right side, for a productivity app's
                 // output actions, stays empty: UnAmp is for listening
                 // (Patina's ADR-0006).
-                let left = |ui: &mut egui::Ui| {
-                    ui.menu_button("File", |ui| {
-                        let any = !self.playlist.tracks().is_empty();
-                        let save = egui::Button::new("Save playlist").shortcut_text("Ctrl+S");
-                        if ui.add_enabled(any, save).clicked() {
-                            self.apply(Command::SaveOpenPlaylist, ctx);
-                        }
-                        if ui.add_enabled(any, egui::Button::new("Save playlist as\u{2026}")).clicked() {
-                            self.apply(Command::SavePlaylistAs, ctx);
-                        }
-                        ui.separator();
-                        if ui.add(egui::Button::new("Quit").shortcut_text("Ctrl+Q")).clicked() {
-                            ui.close();
-                            self.apply(Command::Quit, ctx);
-                        }
-                    });
-                    ui.menu_button("View", |ui| {
-                        if ui
-                            .checkbox(&mut self.config.system_title_bar, "System Title Bar")
-                            .on_hover_text("Let the desktop draw the window frame instead of the skin")
-                            .clicked()
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(
-                                self.config.system_title_bar,
-                            ));
-                        }
-                    });
-                    ui.menu_button("Windows", |ui| {
-                        for (window, label) in [
-                            (Window::Player, "Player"),
-                            (Window::Equalizer, "Equalizer"),
-                            (Window::Playlist, "Playlist"),
-                            (Window::Library, "Media Library"),
-                            (Window::Waveform, "Waveform"),
-                        ] {
-                            let mut open = *self.window_open(window);
-                            if ui.checkbox(&mut open, label).clicked() {
-                                self.apply(Command::ToggleWindow(window), ctx);
-                            }
-                        }
-                        if self.classic.is_some() {
-                            let mut open = self.config.list_tab == ListTab::Playlist;
-                            if ui.checkbox(&mut open, "Playlist Editor").clicked() {
-                                self.config.list_tab = if open { ListTab::Playlist } else { ListTab::Queue };
-                            }
-                        }
-                        ui.separator();
-                        if ui.button("Reset layout").clicked() {
-                            ctx.memory_mut(|m| m.reset_areas());
-                            self.config.show_player = true;
-                            self.config.show_equalizer = true;
-                            self.config.show_playlist = true;
-                            self.config.show_library = true;
-                        }
-                        ui.separator();
-                        ui.checkbox(&mut self.config.tile_windows, "Tile windows")
-                            .on_hover_text("Fill the app with the open windows; drag the splits to resize");
-                        if ui
-                            .add_enabled(
-                                !self.config.tile_windows,
-                                egui::Checkbox::new(&mut self.config.snap_to_grid, "Snap to grid"),
-                            )
-                            .on_hover_text("Line windows up on a grid and against each other when you move or resize them")
-                            .clicked()
-                            && self.config.snap_to_grid
-                        {
-                            self.snapper.snap_all();
-                        }
-                    });
-                    ui.menu_button("Skins", |ui| self.show_skins_menu(ui));
-                };
+                let menus = self.menus();
+                let mut chosen = None;
+                let left = |ui: &mut egui::Ui| chosen = menus.show(ui);
                 TitleBar::new(&title, &frame_style)
                     .custom(custom_frame)
                     .menu_bar(true)
                     .span(frame::header_span(ui))
                     .show(ui, left, |_| {});
+                if let Some(action) = chosen {
+                    self.apply_menu(action, ctx);
+                }
             });
 
         egui::Panel::bottom("status")
@@ -2374,6 +2384,19 @@ impl eframe::App for UnAmpApp {
                     } else if self.engine.state() == PlayState::Loading {
                         ui.spinner();
                         ui.label("Opening…");
+                    }
+                    // The Skins menu holds only controls (Patina's ADR-0017).
+                    if !self.skin_errors.is_empty() {
+                        ui.separator();
+                        let count = self.skin_errors.len();
+                        let text = if count == 1 { "1 skin problem".to_string() } else { format!("{count} skin problems") };
+                        ui.colored_label(ui.visuals().error_fg_color, text)
+                            .on_hover_text(self.skin_errors.join("\n"));
+                    }
+                    if let Some(notice) = &self.skin_notice {
+                        ui.separator();
+                        ui.add(egui::Label::new(egui::RichText::new(notice).weak().small()).truncate())
+                            .on_hover_text(notice);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(egui::RichText::new(version_label()).weak().small());
@@ -2428,6 +2451,8 @@ impl eframe::App for UnAmpApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         frame::release_grab(ctx, raw_input);
+        patina::ime::drop_repeated_preedits(ctx, raw_input);
+        patina::kinetic::glide(ctx, raw_input);
     }
 
     fn on_exit(&mut self) {
@@ -2440,6 +2465,22 @@ impl eframe::App for UnAmpApp {
         self.config.browse_path = Some(self.library.current_dir.clone());
         self.config.save();
     }
+}
+
+/// What the menu bar's items do: a command, or a setting of the app's own.
+#[derive(Debug, Clone, PartialEq)]
+enum MenuAction {
+    Do(Command),
+    SystemTitleBar,
+    PlaylistEditor,
+    ResetLayout,
+    TileWindows,
+    SnapToGrid,
+    /// Switch to the skin of this name.
+    Skin(String),
+    ReloadSkins,
+    CopySkins,
+    OpenSkinsFolder,
 }
 
 /// Where the classic-skin windows go.

@@ -12,14 +12,15 @@ Your choice is saved as `skin = "<name>"` in `~/.config/unamp/config.toml`. If t
 disappears, UnAmp falls back to Default. A saved `"Photograph"`, from before UnAmp moved onto
 [Patina](https://github.com/Sector-F-Labs/patina), now means Dark Orange.
 
-UnAmp reads skins through Patina, the shared frame and skin format of the suite (UnAmp, Photograph,
-Notebook, Calendar), so a skin file works in any of those apps: copy it into that app's own skins folder.
+UnAmp reads skins through Patina, the shared frame and skin format of the suite (UnAmp, Photograph and
+other Patina apps), so a skin file works in any of them: copy it into that app's own skins folder.
 
 ## Where skins live
 
 - **Built-in skins** come from Patina, compiled in: Steam Classic (the olive-green Steam client,
   whose file doubles as the commented reference for the format), Dark Orange (the dark greys and
-  Ubuntu orange of Photograph, formerly UnAmp's "Photograph"), Calendar and Notebook. Patina's
+  Ubuntu orange of Photograph, formerly UnAmp's "Photograph"), Adwaita (which follows the desktop's light
+  or dark setting), Catppuccin Mocha, Everforest Dark, Ink and Rosé Pine Dawn. Patina's
   [`skins/`](https://github.com/Sector-F-Labs/patina/tree/master/skins) folder holds them.
 - **Your skins** go in UnAmp's own `~/.config/unamp/skins/`. UnAmp reads every `*.toml` there,
   and converts every `*.wsz` (see [Classic skins](#classic-winamp-skins)).
@@ -33,12 +34,12 @@ file, so running it again is safe. Delete your copy to go back to the built-in.
 
 | Item | Does |
 |---|---|
-| *(skin names)* | Switch skin. Hover a user skin to see its file path. |
+| *(skin names)* | Switch skin. Yours show their author. |
 | **Reload skins** | Rescan the folder, convert any new `.wsz`, and re-apply the current skin. Use it after editing. |
 | **Copy built-in skins to folder** | Put editable copies of the built-ins in `~/.config/unamp/skins/` (never overwrites). |
 | **Open skins folder** | Open `~/.config/unamp/skins/` in your file manager, creating it if needed. |
 
-Problems loading a skin are listed in red at the bottom of the Skins menu. A bad colour, an
+Problems loading a skin are counted in red in the status bar; hover it for the list. A bad colour, an
 old-format file or a broken `.wsz` means the skin is skipped. An unknown key is listed but the
 skin still loads. Nothing fails silently.
 

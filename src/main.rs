@@ -65,6 +65,7 @@ fn main() -> eframe::Result {
                 .with_min_inner_size([560.0, 600.0]),
             !config.system_title_bar,
         ),
+        wgpu_options: patina::frame::wgpu(),
         ..Default::default()
     };
 
