@@ -652,25 +652,45 @@ impl UnAmpApp {
                 ui.add_space(2.0);
 
                 ui.horizontal(|ui| {
+                    // The main window's classic EQ / PL toggles, plus the library.
+                    let toggles = [
+                        (Window::Equalizer, "EQ", "Equalizer"),
+                        (Window::Playlist, "PL", "Playlist"),
+                        (Window::Library, "ML", "Media Library"),
+                    ];
+                    let width = |ui: &egui::Ui, text: &str, style: egui::TextStyle| {
+                        let font = style.resolve(ui.style());
+                        ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x
+                    };
+                    // All as wide as the widest, whatever the skin's font and padding.
+                    let widest = toggles
+                        .iter()
+                        .map(|(_, label, _)| width(ui, label, egui::TextStyle::Button))
+                        .fold(0.0, f32::max);
+                    let button_width = (widest + 2.0 * ui.spacing().button_padding.x).ceil();
+                    // Room for the longest bitrate, so nothing moves between tracks.
+                    let info_width = width(ui, "0000 kbps", egui::TextStyle::Small).ceil();
+                    let gap = 10.0;
+                    let right = ui.max_rect().right();
+
                     self.show_time(ui);
                     ui.add_space(6.0);
+                    // The spectrum gives way to what's beside it.
+                    let info_left = right - button_width - gap - info_width;
+                    let spectrum = (info_left - gap - ui.cursor().left()).clamp(80.0, 176.0);
                     self.visualizer
-                        .show(ui, egui::vec2(176.0, 48.0), &self.palette)
+                        .show(ui, egui::vec2(spectrum, 48.0), &self.palette)
                         .on_hover_text("Spectrum analyzer");
-                    ui.add_space(6.0);
+                    ui.add_space(gap - ui.spacing().item_spacing.x);
                     self.show_stream_info(ui);
-                    // The main window's classic EQ / PL toggles, plus the library.
                     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        for (window, label, hint) in [
-                            (Window::Equalizer, "EQ", "Equalizer"),
-                            (Window::Playlist, "PL", "Playlist"),
-                            (Window::Library, "ML", "Media Library"),
-                        ] {
-                            let mut open = *self.window_open(window);
+                        for (window, label, hint) in toggles {
+                            let open = *self.window_open(window);
+                            let size = egui::vec2(button_width, ui.spacing().interact_size.y);
                             if ui
-                                .toggle_value(&mut open, label)
+                                .add_sized(size, egui::Button::selectable(open, label))
                                 .on_hover_text(hint)
                                 .clicked()
                             {
