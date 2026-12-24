@@ -1496,17 +1496,21 @@ impl UnAmpApp {
                 .enabled(!self.config.tile_windows),
         ]);
 
-        let mut skins: Vec<_> = self
-            .skins
-            .iter()
-            .map(|skin| {
-                let label = match &skin.author {
-                    Some(author) if skin.path.is_some() => format!("{} \u{2014} {author}", skin.name),
-                    _ => skin.name.clone(),
-                };
-                Entry::item(label, M::Skin(skin.name.clone())).radio(self.config.skin == skin.name)
-            })
-            .collect();
+        // Classic skins swap in Winamp's own windows, which do less than
+        // UnAmp's, so they're set apart.
+        let (ordinary, classic) = skin::split_classic(&self.skins);
+        let radio = |skin: &Skin| {
+            let label = match &skin.author {
+                Some(author) if skin.path.is_some() => format!("{} \u{2014} {author}", skin.name),
+                _ => skin.name.clone(),
+            };
+            Entry::item(label, M::Skin(skin.name.clone())).radio(self.config.skin == skin.name)
+        };
+        let mut skins: Vec<_> = ordinary.iter().map(radio).collect();
+        if !classic.is_empty() {
+            skins.push(Entry::separator());
+            skins.extend(classic.iter().map(radio));
+        }
         skins.extend([Entry::separator(), Entry::item("Reload skins", M::ReloadSkins)]);
         if skin::user_skins_dir().is_some() {
             skins.extend([

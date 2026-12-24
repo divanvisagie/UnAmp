@@ -122,7 +122,8 @@ pub fn current_name(name: &str) -> &str {
     }
 }
 
-/// Default, Patina's built-ins, then UnAmp's own skins, sorted by name. A later skin with an earlier one's name replaces it.
+/// Default, Patina's built-ins and UnAmp's own skins, sorted by name, then the
+/// classic ones, sorted too. A later skin with an earlier one's name replaces it.
 /// Returns the skins, and load errors and warnings to show.
 pub fn load_all() -> (Vec<Skin>, Vec<String>) {
     let mut errors = Vec::new();
@@ -131,17 +132,43 @@ pub fn load_all() -> (Vec<Skin>, Vec<String>) {
         // Classic Winamp skins dropped in the folder become TOML first.
         errors.extend(crate::wsz::convert_new_in(dir));
     }
-    let (skins, load_errors) = patina::skin::load_all(patina::skin::BUILT_IN, &dirs);
+    let (mut skins, load_errors) = patina::skin::load_all(patina::skin::BUILT_IN, &dirs);
     errors.extend(load_errors);
+    classic_last(&mut skins);
     for skin in &skins {
         errors.extend(unamp_section(skin).1.into_iter().map(|w| format!("{}: {w}", skin.name)));
     }
     (skins, errors)
 }
 
+/// Classic skins bring Winamp's windows with them, not just colours, so
+/// they're listed apart from the others.
+fn classic_last(skins: &mut [Skin]) {
+    skins.sort_by_cached_key(|s| classic(s).is_some());
+}
+
+/// Splits skins in `load_all`'s order into the ordinary and the classic ones.
+pub fn split_classic(skins: &[Skin]) -> (&[Skin], &[Skin]) {
+    skins.split_at(skins.partition_point(|s| classic(s).is_none()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_skins_are_listed_after_the_others() {
+        let skin = |name: &str, section: &str| {
+            Skin::parse(&format!("format = 1\nname = \"{name}\"\n[app.unamp]\n{section}")).unwrap()
+        };
+        let names = |skins: &[Skin]| skins.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let wsz = "classic = \"x.wsz\"";
+        let mut skins = vec![skin("A", wsz), skin("B", ""), skin("C", wsz), skin("D", "")];
+        classic_last(&mut skins);
+        let (ordinary, classic) = split_classic(&skins);
+        assert_eq!((names(ordinary), names(classic)), (vec!["B".into(), "D".into()], vec!["A".into(), "C".into()]));
+        assert!(split_classic(ordinary).1.is_empty());
+    }
 
     #[test]
     fn patinas_built_ins_keep_unamps_sections() {

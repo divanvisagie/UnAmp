@@ -34,7 +34,7 @@ file, so running it again is safe. Delete your copy to go back to the built-in.
 
 | Item | Does |
 |---|---|
-| *(skin names)* | Switch skin. Yours show their author. |
+| *(skin names)* | Switch skin. Yours show their author. Classic Winamp skins come after a separator, as they change the windows and not just the colours. |
 | **Reload skins** | Rescan the folder, convert any new `.wsz`, and re-apply the current skin. Use it after editing. |
 | **Copy built-in skins to folder** | Put editable copies of the built-ins in `~/.config/unamp/skins/` (never overwrites). |
 | **Open skins folder** | Open `~/.config/unamp/skins/` in your file manager, creating it if needed. |
