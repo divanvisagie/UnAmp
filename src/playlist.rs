@@ -98,12 +98,6 @@ impl Playlist {
         }
     }
 
-    /// Adds tracks at the end.
-    pub fn append(&mut self, tracks: impl IntoIterator<Item = Track>) {
-        self.edited();
-        self.tracks.extend(tracks);
-    }
-
     /// Puts tracks in before track `at`.
     pub fn insert(&mut self, at: usize, tracks: Vec<Track>) {
         self.edited();

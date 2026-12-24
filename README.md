@@ -61,7 +61,7 @@ release also ships an AppImage and an unsigned macOS `.dmg`, built automatically
   Previous walks back through what you heard
 - The playlist is what you're putting together, on its own tab of the Playlist window, so playing
   other things never changes it. Drag tracks or whole albums in from the library, or right-click to
-  add them, and drag rows to reorder. Playing it fills the queue
+  add them, and drag rows to reorder. It asks before adding a song that's already there. Playing it fills the queue
   ([ADR-0036](docs/adr/0036-queue-plays-playlist-is-edited.md))
 - Media controls (MPRIS): shows up in GNOME's notification-panel mini player with art and
   controls, and works with media keys, headset buttons and `playerctl`. Optional: without a

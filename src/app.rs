@@ -6,6 +6,7 @@ use crate::classic::{self, ClassicSkin};
 use crate::command::{Command, PlaylistAction, QueueAction, Window, with_queue_marker};
 use crate::config::{AppConfig, ListTab, Repeat};
 use crate::display;
+use crate::duplicates;
 use crate::eq::{self, EqParams, EqSnapshot};
 use crate::eq_profiles::{self, Profiles};
 use crate::finder::Finder;
@@ -67,6 +68,8 @@ pub struct UnAmpApp {
     playing_from: Option<Saved>,
     /// The playlist being edited, which playing doesn't touch (ADR-0036).
     playlist: Playlist,
+    /// Songs already in it that someone is adding again.
+    duplicates: Option<duplicates::Asking>,
     /// Saved playlists (ADR-0027).
     playlists: Playlists,
     /// Looks for tracks whose files have moved.
@@ -163,6 +166,7 @@ impl UnAmpApp {
             queue,
             playing_from: None,
             playlist,
+            duplicates: None,
             playlists: Playlists::new(&cc.egui_ctx),
             finder: Finder::default(),
             awaiting: None,
@@ -1028,8 +1032,7 @@ impl UnAmpApp {
                                 .append(self.library.visible_tracks().iter().cloned());
                         }
                         if ui.button(library::ADD_TO_PLAYLIST).clicked() {
-                            self.playlist
-                                .append(self.library.visible_tracks().iter().cloned());
+                            self.add_to_playlist(None, self.library.visible_tracks().to_vec());
                         }
                     });
                 });
@@ -1110,7 +1113,7 @@ impl UnAmpApp {
             }
             Some(TrackAction::AddToPlaylist(index)) => {
                 if let Some(t) = track(index) {
-                    self.playlist.append([t]);
+                    self.add_to_playlist(None, vec![t]);
                 }
             }
             Some(TrackAction::PlayAlbum(range)) => {
@@ -1123,7 +1126,7 @@ impl UnAmpApp {
             }
             Some(TrackAction::AddAlbumToPlaylist(range)) => {
                 let album = self.library.tracks.get(range).unwrap_or_default().to_vec();
-                self.playlist.append(album);
+                self.add_to_playlist(None, album);
             }
             Some(TrackAction::UseAsLibrary(dir)) => self.apply(Command::UseAsLibrary(dir), ctx),
             None => {}
@@ -1176,7 +1179,7 @@ impl UnAmpApp {
                     .on_hover_text("Add the whole queue to the playlist you're putting together")
                     .clicked()
                 {
-                    self.playlist.append(self.queue.tracks().to_vec());
+                    self.add_to_playlist(None, self.queue.tracks().to_vec());
                 }
                 track_summary(ui, self.queue.tracks());
             });
@@ -1289,12 +1292,18 @@ impl UnAmpApp {
             Some(track_list::Action::Play(i)) => chosen = Some(PlaylistAction::Play(i)),
             Some(track_list::Action::Remove(i)) => chosen = Some(PlaylistAction::Remove(i)),
             Some(track_list::Action::Move { from, to }) => chosen = Some(PlaylistAction::Move { from, to }),
-            Some(track_list::Action::Insert { at, tracks }) => self.playlist.insert(at, tracks),
+            Some(track_list::Action::Insert { at, tracks }) => self.add_to_playlist(Some(at), tracks),
             None => {}
         }
         if let Some(action) = chosen {
             self.apply(Command::Playlist(action), ctx);
         }
+    }
+
+    /// Adds tracks to the playlist before track `at`, or at the end, asking
+    /// first if any are in it already.
+    fn add_to_playlist(&mut self, at: Option<usize>, tracks: Vec<Track>) {
+        self.duplicates = duplicates::add(&mut self.playlist, at, tracks);
     }
 
     /// Queue actions, shared by the egui and classic queues.
@@ -1307,7 +1316,7 @@ impl UnAmpApp {
             }
             QueueAction::PlayNext(index) => self.queue.move_to_next(index),
             QueueAction::AddToPlaylist(index) => {
-                self.playlist.append(self.queue.tracks().get(index).cloned());
+                self.add_to_playlist(None, self.queue.tracks().get(index).cloned().into_iter().collect());
             }
             QueueAction::Move { from, to } => self.queue.move_track(from, to),
             QueueAction::Remove(index) => {
@@ -2445,6 +2454,7 @@ impl eframe::App for UnAmpApp {
         if let Some(command) = self.playlists.show_dialog(ctx, self.playlist.tracks(), opened) {
             self.apply(command, ctx);
         }
+        duplicates::show(ctx, &mut self.duplicates, &mut self.playlist);
     }
 
     /// Transparent behind UnAmp's own frame, so its rounded corners show the

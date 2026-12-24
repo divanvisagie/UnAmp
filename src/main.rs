@@ -3,6 +3,7 @@ mod classic;
 mod command;
 mod config;
 mod display;
+mod duplicates;
 mod eq;
 mod eq_profiles;
 mod finder;
