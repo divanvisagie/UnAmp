@@ -456,6 +456,9 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
                 out.push(Command::Queue(action));
             }
         }
+        if ui.button(crate::library::SHOW_INFO).clicked() {
+            out.push(Command::ShowInfo(v.tracks[index].path.clone()));
+        }
     });
 
     // Scrollbar thumb in the right edge's track; drag it or use the wheel.

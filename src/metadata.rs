@@ -163,6 +163,13 @@ pub fn decode_art(bytes: &[u8]) -> Option<image::RgbaImage> {
     Some(img.into_rgba8())
 }
 
+/// Uploads decoded album art, to draw.
+pub fn art_texture(ctx: &egui::Context, img: &image::RgbaImage) -> egui::TextureHandle {
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    ctx.load_texture("album-art", color, egui::TextureOptions::LINEAR)
+}
+
 fn embedded_art(path: &Path) -> Option<Vec<u8>> {
     let tagged = lofty::read_from_path(path).ok()?;
     let pictures: Vec<_> = tagged.tags().iter().flat_map(|t| t.pictures()).collect();

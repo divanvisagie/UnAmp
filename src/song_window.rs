@@ -1,5 +1,6 @@
 //! Song info: a window of its own, on the desktop and not inside UnAmp's,
-//! showing the playing song's cover and what its file says about it.
+//! showing a song's cover and what its file says about it: the playing song,
+//! or one chosen from a list.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,9 @@ const SIZE: egui::Vec2 = egui::vec2(780.0, 430.0);
 /// A line of information: its name and value.
 type Row = (&'static str, String);
 
+/// What's read from a song's file, with the cover if it was asked for.
+type Details = (Vec<Row>, Option<egui::TextureHandle>);
+
 /// What the window draws. It's drawn apart from the main window, so this is
 /// a copy, replaced when something in it changes.
 #[derive(Clone, PartialEq)]
@@ -35,10 +39,14 @@ pub struct SongWindow {
     /// asks for the middle of the screen (`child::opens`).
     position: Option<egui::Pos2>,
     icon: Arc<egui::IconData>,
+    /// The song to stay on, or `None` to follow the one that's playing.
+    chosen: Option<PathBuf>,
     /// The song shown, and its details once they've been read.
     song: Option<PathBuf>,
     rows: Vec<Row>,
-    reading: Option<mpsc::Receiver<Vec<Row>>>,
+    /// A chosen song's cover; the playing one's is the player's.
+    cover: Option<egui::TextureHandle>,
+    reading: Option<mpsc::Receiver<Details>>,
     drawn: Option<Arc<Contents>>,
     /// Set by the window when it's closed.
     closed: Arc<AtomicBool>,
@@ -54,16 +62,23 @@ impl SongWindow {
             open: false,
             position: None,
             icon: Arc::new(icon),
+            chosen: None,
             song: None,
             rows: Vec::new(),
+            cover: None,
             reading: None,
             drawn: None,
             closed: Arc::default(),
         }
     }
 
-    /// Opens the window, or brings it to the front.
-    pub fn open(&mut self, ctx: &egui::Context) {
+    /// Opens the window, or brings it to the front, on the `chosen` song or
+    /// else on whichever is playing.
+    pub fn open(&mut self, ctx: &egui::Context, chosen: Option<PathBuf>) {
+        if self.chosen != chosen {
+            self.chosen = chosen;
+            self.forget();
+        }
         if self.open {
             ctx.send_viewport_cmd_to(id(), egui::ViewportCommand::Focus);
         } else {
@@ -73,13 +88,22 @@ impl SongWindow {
         self.open = true;
     }
 
-    /// Keeps the window up to date with the song that's playing. Called
-    /// every frame: a window that isn't asked for closes.
+    /// Drops what was read, to read it afresh.
+    fn forget(&mut self) {
+        self.song = None;
+        self.rows.clear();
+        self.cover = None;
+        self.reading = None;
+    }
+
+    /// Keeps the window up to date with the song it shows, given the one
+    /// that's `playing` and its cover. Called every frame: a window that
+    /// isn't asked for closes.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        song: Option<&Path>,
-        cover: Option<&egui::TextureHandle>,
+        playing: Option<&Path>,
+        playing_cover: Option<&egui::TextureHandle>,
         frame: FrameStyle,
         custom_frame: bool,
     ) {
@@ -88,23 +112,27 @@ impl SongWindow {
         }
         if !self.open {
             // Read afresh next time, as tags may have been edited since.
-            self.song = None;
+            self.forget();
             self.drawn = None;
             return;
         }
+        let song = self.chosen.as_deref().or(playing);
         if self.song.as_deref() != song {
-            self.song = song.map(Path::to_path_buf);
-            self.rows.clear();
-            self.reading = song.map(|song| read(song.to_path_buf(), ctx.clone()));
+            let song = song.map(Path::to_path_buf);
+            self.forget();
+            self.reading = song.clone().map(|song| read(song, self.chosen.is_some(), ctx.clone()));
+            self.song = song;
         }
-        if let Some(rows) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some((rows, cover)) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.rows = rows;
+            self.cover = cover;
             self.reading = None;
         }
+        let cover = if self.chosen.is_some() { self.cover.as_ref() } else { playing_cover };
 
         let title = self.rows.iter().find(|(name, _)| *name == "Title").map(|(_, title)| title.clone());
         let contents = Contents {
-            heading: match song {
+            heading: match &self.song {
                 Some(song) => title.unwrap_or_else(|| metadata::file_stem(song)),
                 None => "Nothing playing".to_string(),
             },
@@ -153,10 +181,13 @@ fn centred_over(main: egui::Rect, size: egui::Vec2) -> egui::Pos2 {
 }
 
 /// Reads a song's details on a thread, as it may be on a slow share.
-fn read(song: PathBuf, ctx: egui::Context) -> mpsc::Receiver<Vec<Row>> {
+fn read(song: PathBuf, with_cover: bool, ctx: egui::Context) -> mpsc::Receiver<Details> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(metadata::read_details(&song));
+        let rows = metadata::read_details(&song);
+        let art = with_cover.then(|| metadata::album_art_bytes(&song)).flatten();
+        let cover = art.as_deref().and_then(metadata::decode_art).map(|img| metadata::art_texture(&ctx, &img));
+        let _ = tx.send((rows, cover));
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     });
     rx
@@ -241,6 +272,24 @@ fn show_rows(ui: &mut egui::Ui, rows: &[Row]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_song_stays_while_others_play() {
+        let ctx = egui::Context::default();
+        let mut window = SongWindow::new(egui::IconData::default());
+        let mut shown = |chosen: Option<&str>, playing: &str| {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                window.open(ui.ctx(), chosen.map(PathBuf::from));
+                window.show(ui.ctx(), Some(Path::new(playing)), None, FrameStyle::from_visuals(&egui::Visuals::dark()), true);
+            });
+            window.song.clone().unwrap()
+        };
+        assert_eq!(shown(None, "a.mp3"), Path::new("a.mp3"));
+        assert_eq!(shown(None, "b.mp3"), Path::new("b.mp3"), "follows the playing song");
+        assert_eq!(shown(Some("c.mp3"), "b.mp3"), Path::new("c.mp3"));
+        assert_eq!(shown(Some("c.mp3"), "a.mp3"), Path::new("c.mp3"));
+        assert_eq!(shown(None, "a.mp3"), Path::new("a.mp3"), "the cover goes back to following");
+    }
 
     #[test]
     fn opens_over_the_middle_of_the_main_window() {

@@ -93,6 +93,8 @@ pub enum TrackAction {
     AddAlbumToPlaylist(Range<usize>),
     /// Mark this folder as a library, for playlists to be kept in.
     UseAsLibrary(PathBuf),
+    /// Open the Song Info window on this song.
+    ShowInfo(PathBuf),
 }
 
 /// A subfolder of the current folder whose tracks are listed under a
@@ -109,6 +111,7 @@ pub struct Section {
 pub const PLAY_NEXT: &str = "\u{23ED} Play next";
 pub const ADD_TO_QUEUE: &str = "\u{2795} Add to queue";
 pub const ADD_TO_PLAYLIST: &str = "\u{1F3B6} Add to playlist";
+pub const SHOW_INFO: &str = "\u{2139} Show info";
 const USE_AS_LIBRARY: &str = "\u{1F4DA} Use as library";
 
 enum ScanMsg {
@@ -1033,6 +1036,9 @@ impl Library {
                         }
                         if ui.button(ADD_TO_PLAYLIST).clicked() {
                             action = Some(TrackAction::AddToPlaylist(index));
+                        }
+                        if ui.button(SHOW_INFO).clicked() {
+                            action = Some(TrackAction::ShowInfo(track.path.clone()));
                         }
                     });
                 }

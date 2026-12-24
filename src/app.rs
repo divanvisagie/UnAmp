@@ -390,11 +390,7 @@ impl UnAmpApp {
                 self.now_info = Some(info);
             }
             self.art_url = art_url;
-            self.art = art.map(|img| {
-                let size = [img.width() as usize, img.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-                ctx.load_texture("album-art", color, egui::TextureOptions::LINEAR)
-            });
+            self.art = art.map(|img| metadata::art_texture(ctx, &img));
         }
     }
 
@@ -548,6 +544,7 @@ impl UnAmpApp {
             Command::RenamePlaylist { saved, name } => self.playlists.rename(saved, name),
             Command::DeletePlaylist(saved) => self.playlists.delete(saved),
             Command::UseAsLibrary(dir) => self.playlists.mark_library(dir),
+            Command::ShowInfo(song) => self.song_window.open(ctx, Some(song)),
             Command::Minimize => patina::frame::minimise_window(ctx),
             Command::Raise => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -648,7 +645,7 @@ impl UnAmpApp {
             if self.engine.current().is_some() {
                 let cover = cover.on_hover_text("Double-click for song info");
                 if cover.interact(egui::Sense::click()).double_clicked() {
-                    self.song_window.open(&ctx);
+                    self.song_window.open(&ctx, None);
                 }
             }
             ui.vertical(|ui| {
@@ -1163,6 +1160,7 @@ impl UnAmpApp {
                 self.add_to_playlist(None, album);
             }
             Some(TrackAction::UseAsLibrary(dir)) => self.apply(Command::UseAsLibrary(dir), ctx),
+            Some(TrackAction::ShowInfo(song)) => self.apply(Command::ShowInfo(song), ctx),
             None => {}
         }
     }
@@ -1244,6 +1242,9 @@ impl UnAmpApp {
             Some(track_list::Action::Remove(i)) => chosen = Some(QueueAction::Remove(i)),
             Some(track_list::Action::Move { from, to }) => chosen = Some(QueueAction::Move { from, to }),
             Some(track_list::Action::Insert { at, tracks }) => self.queue.insert(at, tracks),
+            Some(track_list::Action::ShowInfo(i)) => {
+                self.apply(Command::ShowInfo(self.queue.tracks()[i].path.clone()), ctx);
+            }
             None => {}
         }
         if let Some(action) = chosen {
@@ -1327,6 +1328,9 @@ impl UnAmpApp {
             Some(track_list::Action::Remove(i)) => chosen = Some(PlaylistAction::Remove(i)),
             Some(track_list::Action::Move { from, to }) => chosen = Some(PlaylistAction::Move { from, to }),
             Some(track_list::Action::Insert { at, tracks }) => self.add_to_playlist(Some(at), tracks),
+            Some(track_list::Action::ShowInfo(i)) => {
+                self.apply(Command::ShowInfo(self.playlist.tracks()[i].path.clone()), ctx);
+            }
             None => {}
         }
         if let Some(action) = chosen {

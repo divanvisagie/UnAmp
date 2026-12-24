@@ -10,6 +10,7 @@ use crate::reorder::{self, DragList, Reorder};
 pub enum Action {
     Play(usize),
     Remove(usize),
+    ShowInfo(usize),
     /// Move track `from` so it ends up at index `to`.
     Move { from: usize, to: usize },
     /// Put tracks in before track `at`.
@@ -80,6 +81,9 @@ pub fn show(
                         menu(ui, index);
                         if ui.button("\u{2796} Remove").clicked() {
                             action = Some(Action::Remove(index));
+                        }
+                        if ui.button(library::SHOW_INFO).clicked() {
+                            action = Some(Action::ShowInfo(index));
                         }
                     });
                 }

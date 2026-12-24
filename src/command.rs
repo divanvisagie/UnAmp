@@ -68,6 +68,8 @@ pub enum Command {
     DeletePlaylist(Saved),
     /// Mark a folder as a library, for playlists to be kept in.
     UseAsLibrary(PathBuf),
+    /// Open the Song Info window on this song.
+    ShowInfo(PathBuf),
     Minimize,
     Raise,
     Quit,
