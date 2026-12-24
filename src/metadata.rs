@@ -88,6 +88,61 @@ pub fn read_track_info(path: &Path) -> TrackInfo {
     info
 }
 
+/// Everything a song's file says about it, as names and values to show, with
+/// what it doesn't say left out.
+pub fn read_details(path: &Path) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    let mut add = |name, value: Option<String>| {
+        if let Some(value) = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            rows.push((name, value));
+        }
+    };
+    let tagged = lofty::read_from_path(path).ok();
+    if let Some(tag) = tagged.as_ref().and_then(|t| t.primary_tag().or_else(|| t.first_tag())) {
+        // A song can have several artists, genres and so on.
+        let all = |key| Some(tag.get_strings(key).collect::<Vec<_>>().join(", "));
+        add("Title", all(ItemKey::TrackTitle));
+        add("Artist", all(ItemKey::TrackArtist));
+        add("Album", all(ItemKey::AlbumTitle));
+        add("Album artist", all(ItemKey::AlbumArtist));
+        add("Track", number_of(tag.track(), tag.track_total()));
+        add("Disc", number_of(tag.disk(), tag.disk_total()));
+        add("Released", tag.date().map(|d| d.to_string()));
+        add("Genre", all(ItemKey::Genre));
+        add("Composer", all(ItemKey::Composer));
+        add("Label", all(ItemKey::Label));
+        add("Comment", tag.comment().map(|c| c.into_owned()));
+    }
+    if let Some(tagged) = &tagged {
+        let props = tagged.properties();
+        add("Length", Some(props.duration()).filter(|d| !d.is_zero()).map(format_duration));
+        add("Bitrate", props.audio_bitrate().or(props.overall_bitrate()).map(|b| format!("{b} kbps")));
+        add("Sample rate", props.sample_rate().map(|r| format!("{} kHz", f64::from(r) / 1000.0)));
+        add("Bit depth", props.bit_depth().map(|b| format!("{b}-bit")));
+        add(
+            "Channels",
+            props.channels().map(|c| match c {
+                1 => "Mono".to_string(),
+                2 => "Stereo".to_string(),
+                n => n.to_string(),
+            }),
+        );
+    }
+    add("Format", path.extension().map(|e| e.to_string_lossy().to_uppercase()));
+    add("Size", std::fs::metadata(path).ok().map(|m| format!("{:.1} MB", m.len() as f64 / 1_000_000.0)));
+    add("File", Some(path.display().to_string()));
+    rows
+}
+
+/// "3 of 12", or just "3".
+fn number_of(number: Option<u32>, total: Option<u32>) -> Option<String> {
+    let number = number.filter(|n| *n > 0)?;
+    Some(match total.filter(|t| *t > 0) {
+        Some(total) => format!("{number} of {total}"),
+        None => number.to_string(),
+    })
+}
+
 /// The encoded album-art image for a track: the embedded front cover (or
 /// any embedded picture), else a cover image in the track's folder.
 pub fn album_art_bytes(path: &Path) -> Option<Vec<u8>> {
@@ -219,6 +274,24 @@ mod tests {
         list.iter()
             .map(|n| (PathBuf::from(n), n.to_ascii_lowercase()))
             .collect()
+    }
+
+    #[test]
+    fn track_numbers_show_the_total_when_known() {
+        assert_eq!(number_of(Some(3), Some(12)).unwrap(), "3 of 12");
+        assert_eq!(number_of(Some(3), Some(0)).unwrap(), "3");
+        assert_eq!(number_of(None, Some(12)), None);
+        assert_eq!(number_of(Some(0), None), None);
+    }
+
+    #[test]
+    fn details_of_an_untagged_file_are_about_the_file() {
+        let path = std::env::temp_dir().join(format!("unamp-details-{}.mp3", std::process::id()));
+        std::fs::write(&path, vec![0; 1_500_000]).unwrap();
+        let rows = read_details(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(rows.contains(&("Format", "MP3".into())) && rows.contains(&("Size", "1.5 MB".into())), "{rows:?}");
+        assert!(!rows.iter().any(|(name, _)| *name == "Title"));
     }
 
     #[test]

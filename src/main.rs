@@ -23,6 +23,7 @@ mod screenshot;
 mod search;
 mod session;
 mod skin;
+mod song_window;
 mod track_list;
 mod visualizer;
 mod waveform;
@@ -70,7 +71,8 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
-    eframe::run_native(
+    // Patina's, so the Song Info window can say where it opens and have a shadow.
+    patina::frame::child::run_native(
         "unamp",
         native_options,
         Box::new(|cc| Ok(Box::new(UnAmpApp::new(cc, config)))),

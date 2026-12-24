@@ -23,6 +23,7 @@ use crate::reorder::{DragList, Reorder};
 use crate::screenshot::{self, Screenshot};
 use crate::session;
 use crate::skin::{self, Palette, Skin};
+use crate::song_window::SongWindow;
 use crate::track_list;
 use crate::visualizer::Visualizer;
 use crate::waveform::{self, WaveColors, Waveforms};
@@ -102,6 +103,9 @@ pub struct UnAmpApp {
     classic: Option<ClassicSkin>,
     now_info: Option<TrackInfo>,
     art: Option<egui::TextureHandle>,
+    song_window: SongWindow,
+    /// The window last pressed in, whose drags are its own to end.
+    pressed_in: egui::ViewportId,
     art_url: Option<String>,
     /// Bumped per started track; MPRIS identifies tracks by it.
     track_serial: u64,
@@ -187,6 +191,8 @@ impl UnAmpApp {
             classic,
             now_info: None,
             art: None,
+            song_window: SongWindow::new(crate::build_window_icon()),
+            pressed_in: egui::ViewportId::ROOT,
             art_url: None,
             track_serial: 0,
             mpris: Mpris::start(&cc.egui_ctx, screenshot.is_none()),
@@ -638,7 +644,13 @@ impl UnAmpApp {
         let ctx = ui.ctx().clone();
         ui.set_width(STACK_WIDTH);
         ui.horizontal(|ui| {
-            self.show_art(ui);
+            let cover = self.show_art(ui);
+            if self.engine.current().is_some() {
+                let cover = cover.on_hover_text("Double-click for song info");
+                if cover.interact(egui::Sense::click()).double_clicked() {
+                    self.song_window.open(&ctx);
+                }
+            }
             ui.vertical(|ui| {
                 let title = self
                     .now_playing_title()
@@ -707,13 +719,13 @@ impl UnAmpApp {
         });
     }
 
-    fn show_art(&self, ui: &mut egui::Ui) {
+    fn show_art(&self, ui: &mut egui::Ui) -> egui::Response {
         let size = egui::vec2(ART_SIZE, ART_SIZE);
         match &self.art {
             Some(tex) => {
                 let img_size = tex.size_vec2();
                 let scale = (ART_SIZE / img_size.x).min(ART_SIZE / img_size.y);
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let draw = egui::Rect::from_center_size(rect.center(), img_size * scale);
                 ui.painter().image(
                     tex.id(),
@@ -721,9 +733,10 @@ impl UnAmpApp {
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 );
+                resp
             }
             None => {
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
                 let visuals = ui.visuals();
                 ui.painter().rect_filled(
                     rect,
@@ -737,6 +750,7 @@ impl UnAmpApp {
                     egui::FontId::proportional(48.0),
                     visuals.weak_text_color(),
                 );
+                resp
             }
         }
     }
@@ -2469,6 +2483,8 @@ impl eframe::App for UnAmpApp {
             frame::edges(ctx, radius, self.palette.frame.border);
         }
         track_list::show_dragged(ctx);
+        let song = self.engine.current();
+        self.song_window.show(ctx, song, self.art.as_ref(), frame_style, custom_frame);
         self.library.show_dialogs(ctx);
         let opened = self.playlist.opened().map(|o| &o.saved);
         if let Some(command) = self.playlists.show_dialog(ctx, self.playlist.tracks(), opened) {
@@ -2484,7 +2500,15 @@ impl eframe::App for UnAmpApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        frame::release_grab(ctx, raw_input);
+        // Called for every window. The end of a drag belongs to the one it
+        // began in, and Patina gives it to whichever asks first.
+        let pressed = |e: &egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. });
+        if raw_input.events.iter().any(pressed) {
+            self.pressed_in = raw_input.viewport_id;
+        }
+        if raw_input.viewport_id == self.pressed_in {
+            frame::release_grab(ctx, raw_input);
+        }
         patina::ime::drop_repeated_preedits(ctx, raw_input);
         patina::kinetic::glide(ctx, raw_input);
     }

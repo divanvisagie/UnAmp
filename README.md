@@ -55,7 +55,8 @@ release also ships an AppImage and an unsigned macOS `.dmg`, built automatically
   freeze the window ([ADR-0014](docs/adr/0014-lazy-folder-tree.md)); the sidebar lists mounted drives, ZFS pools and network shares (NFS/SMB/sshfs/GVfs), and browses and mounts SMB shares on the network through GVfs, asking for a password when a server wants one (`smb://` URIs work in the path bar)
 - Plays MP3, FLAC, Ogg Vorbis, WAV, AAC/ALAC (`.m4a`), AIFF, CAF and MKA via symphonia
 - Reads tags (title, artist, album, track number, duration, bitrate) for the folder you're viewing
-- Album art from embedded covers, or `cover`/`folder`/`front`/`album` images beside the tracks
+- Album art from embedded covers, or `cover`/`folder`/`front`/`album` images beside the tracks.
+  Double-click it for a window with the cover and everything the file's tags say
 - The queue is what plays: double-click a track in the library to play its folder from there, or
   right-click for **Play next** or **Add to queue**. Tracks to play next show as `[1]`, `[2]`, and
   Previous walks back through what you heard
