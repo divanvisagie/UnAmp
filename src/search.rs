@@ -170,62 +170,82 @@ fn matches(haystack: &str, terms: &[String]) -> bool {
 
 /// Breadth-first walk under `root`, so shallow (usually more relevant)
 /// matches arrive first. Symlinked folders aren't followed, which rules out
-/// loops. Calls `emit` with new results after each folder that had any (or
-/// every 64 folders, to report progress) and returns whether it stopped
-/// early at the result limits. Stops quietly when `cancelled()`.
+/// loops. Calls `visit` with each folder and its entries (path, and whether
+/// it's a folder), sorted by name and without hidden ones, until it returns
+/// false or `cancelled()`.
+pub fn walk_folders(
+    root: &Path,
+    cancelled: impl Fn() -> bool,
+    mut visit: impl FnMut(&Path, Vec<(PathBuf, bool)>) -> bool,
+) {
+    let mut queue = VecDeque::from([root.to_path_buf()]);
+    while let Some(dir) = queue.pop_front() {
+        if cancelled() {
+            return;
+        }
+        // A folder that can't be read counts as empty.
+        let mut names: Vec<(PathBuf, bool)> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|e| Some((e.path(), e.file_type().ok()?.is_dir())))
+            .filter(|(path, _)| {
+                root != Path::new("/") || !SKIP_UNDER_ROOT.iter().any(|s| path == Path::new(s))
+            })
+            .collect();
+        names.sort_by_key(|(p, _)| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        queue.extend(names.iter().filter(|(_, is_dir)| *is_dir).map(|(p, _)| p.clone()));
+        if !visit(&dir, names) {
+            return;
+        }
+    }
+}
+
+/// Walks `root` for paths matching every one of `terms`. Calls `emit` with
+/// new results after each folder that had any (or every 64 folders, to
+/// report progress) and returns whether it stopped early at the result
+/// limits. Stops quietly when `cancelled()`.
 fn walk(
     root: &Path,
     terms: &[String],
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(Vec<PathBuf>, Vec<PathBuf>, usize),
 ) -> bool {
-    let mut queue = VecDeque::from([root.to_path_buf()]);
     let (mut track_count, mut folder_count, mut scanned) = (0, 0, 0);
+    let mut truncated = false;
     let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().to_lowercase();
 
-    while let Some(dir) = queue.pop_front() {
-        if cancelled() {
-            return false;
-        }
+    walk_folders(root, &cancelled, |dir, entries| {
         scanned += 1;
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let dir_matched = matches(&rel(&dir), terms);
+        let dir_matched = matches(&rel(dir), terms);
         let (mut tracks, mut folders) = (Vec::new(), Vec::new());
-        let mut names: Vec<(PathBuf, bool)> = entries
-            .flatten()
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| Some((e.path(), e.file_type().ok()?.is_dir())))
-            .collect();
-        names.sort_by_key(|(p, _)| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-        for (path, is_dir) in names {
+        for (path, is_dir) in entries {
             if is_dir {
-                if root == Path::new("/") && SKIP_UNDER_ROOT.iter().any(|s| path == Path::new(s)) {
-                    continue;
-                }
                 // Report a folder where the match first becomes complete, not
                 // every subfolder of a matching one.
                 if !dir_matched && matches(&rel(&path), terms) && folder_count < MAX_FOLDERS {
                     folder_count += 1;
-                    folders.push(path.clone());
+                    folders.push(path);
                 }
-                queue.push_back(path);
             } else if metadata::is_audio(&path) && matches(&rel(&path), terms) {
                 track_count += 1;
                 tracks.push(path);
                 if track_count >= MAX_TRACKS {
-                    emit(tracks, folders, scanned);
-                    return true;
+                    truncated = true;
+                    break;
                 }
             }
         }
-        if !tracks.is_empty() || !folders.is_empty() || scanned % 64 == 0 {
+        if truncated || !tracks.is_empty() || !folders.is_empty() || scanned % 64 == 0 {
             emit(tracks, folders, scanned);
         }
+        !truncated
+    });
+    if !truncated && !cancelled() {
+        emit(Vec::new(), Vec::new(), scanned);
     }
-    emit(Vec::new(), Vec::new(), scanned);
-    false
+    truncated
 }
 
 #[cfg(test)]

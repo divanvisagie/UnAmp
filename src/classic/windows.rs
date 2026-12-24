@@ -6,7 +6,7 @@ use std::time::Duration;
 use egui::{Color32, Pos2, Rect, Sense, Vec2};
 
 use super::{Bmp, ClassicSkin, EQ_SIZE, MAIN_SIZE, PLAYLIST_SIZE, SCALE};
-use crate::command::{Command, PlaylistAction, Window, with_queue_marker};
+use crate::command::{Command, QueueAction, Window, with_queue_marker};
 use crate::display::{self, PlayerStatus};
 use crate::reorder::{DragList, Reorder};
 use crate::config::Repeat;
@@ -434,7 +434,7 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
             if index < v.tracks.len() {
                 skin.playlist_selected = Some(index);
                 if list_resp.double_clicked() {
-                    out.push(Command::Playlist(PlaylistAction::Play(index)));
+                    out.push(Command::Queue(QueueAction::Play(index)));
                 }
             }
         }
@@ -446,13 +446,13 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
             return;
         };
         for (label, action) in [
-            ("\u{25B6} Play", PlaylistAction::Play(index)),
-            (crate::library::PLAY_NEXT, PlaylistAction::PlayNext(index)),
-            (crate::library::ADD_TO_QUEUE, PlaylistAction::AddToQueue(index)),
-            ("\u{2796} Remove", PlaylistAction::Remove(index)),
+            ("\u{25B6} Play", QueueAction::Play(index)),
+            (crate::library::PLAY_NEXT, QueueAction::PlayNext(index)),
+            (crate::library::ADD_TO_PLAYLIST, QueueAction::AddToPlaylist(index)),
+            ("\u{2796} Remove", QueueAction::Remove(index)),
         ] {
             if ui.button(label).clicked() {
-                out.push(Command::Playlist(action));
+                out.push(Command::Queue(action));
             }
         }
     });
@@ -495,12 +495,18 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
         // Drag to reorder, through the same helper as the regular playlist.
         let row_rect = Rect::from_min_size(o + Vec2::new(list[0], top) * SCALE, Vec2::new(list[2], row_h) * SCALE);
         let started = list_resp.drag_started() && press.is_some_and(|p| row_rect.contains(p));
-        reorder.row(ui, DragList::Playlist, index, row_rect, started);
-        let highlighted = skin.playlist_selected == Some(index) || reorder.is_dragging(DragList::Playlist, index);
+        reorder.row(ui, DragList::Queue, index, row_rect, started);
+        let highlighted = skin.playlist_selected == Some(index) || reorder.is_dragging(DragList::Queue, index);
         if highlighted {
             px(&text_painter, o, [list[0], top, list[2], row_h], skin.pl.selected_bg);
         }
-        let color = if v.current == Some(index) { skin.pl.current } else { skin.pl.normal };
+        let color = if track.missing {
+            skin.pl.normal.gamma_multiply(0.5)
+        } else if v.current == Some(index) {
+            skin.pl.current
+        } else {
+            skin.pl.normal
+        };
         let y = o.y + (top + row_h / 2.0) * SCALE;
         text_painter.text(
             Pos2::new(o.x + (list[0] + 2.0) * SCALE, y),
@@ -509,9 +515,12 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
             font.clone(),
             color,
         );
-        if let Some(d) = track.duration() {
+        let end = match track.missing {
+            true => Some("Not found".to_string()),
+            false => track.duration().map(crate::metadata::format_duration),
+        };
+        if let Some(time) = end {
             // Paint a backing box so long titles don't run under the time.
-            let time = crate::metadata::format_duration(d);
             let galley = text_painter.layout_no_wrap(time, font.clone(), color);
             let right = o.x + (list[0] + list[2] - 2.0) * SCALE;
             let bg = if highlighted { skin.pl.selected_bg } else { skin.pl.normal_bg };
@@ -526,10 +535,10 @@ pub fn show_playlist(ui: &mut egui::Ui, skin: &mut ClassicSkin, v: &View, reorde
             text_painter.galley(Pos2::new(right - galley.size().x, y - galley.size().y / 2.0), galley, color);
         }
     }
-    if let Some(dir) = reorder.edge_scroll(ui, DragList::Playlist, list_rect, row_h * SCALE) {
+    if let Some(dir) = reorder.edge_scroll(ui, DragList::Queue, list_rect, row_h * SCALE) {
         skin.playlist_scroll = (skin.playlist_scroll - dir * 0.25).clamp(0.0, max_scroll);
     }
-    if let Some((from, to)) = reorder.finish(ui, DragList::Playlist, list_rect, skin.pl.current) {
-        out.push(Command::Playlist(PlaylistAction::Move { from, to }));
+    if let Some((from, to)) = reorder.finish(ui, DragList::Queue, list_rect, skin.pl.current) {
+        out.push(Command::Queue(QueueAction::Move { from, to }));
     }
 }

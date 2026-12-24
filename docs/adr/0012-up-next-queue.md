@@ -4,7 +4,7 @@ Date: 2026-10-09
 
 ## Status
 
-Proposed
+Superseded by [ADR-0036](0036-queue-plays-playlist-is-edited.md)
 
 ## Context
 

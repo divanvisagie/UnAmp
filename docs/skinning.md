@@ -230,7 +230,7 @@ bitmaps at Winamp's fixed sizes, at double size ([ADR-0010](adr/0010-classic-wsz
 |---|---|
 | **Player** (275×116) | `main.bmp` background, `titlebar.bmp`, `cbuttons.bmp` transport, `numbers.bmp`/`nums_ex.bmp` time, `text.bmp` ticker and kbps/kHz, `viscolor.txt` analyzer, `posbar.bmp`, `volume.bmp`, `balance.bmp`, `monoster.bmp`, `playpaus.bmp`, `shufrep.bmp` (shuffle, repeat, EQ, PL) |
 | **Equalizer** (275×116) | `eqmain.bmp`: background, title bar, ON/AUTO/PRESETS buttons, slider art and thumbs, graph background and line colours |
-| **Playlist** (275×145) | `pledit.bmp` frame and scroll thumb; `pledit.txt` colours for the list; `text.bmp` for the running time |
+| **Playlist** (275×145) | `pledit.bmp` frame and scroll thumb; `pledit.txt` colours for the list; `text.bmp` for the running time. It shows the queue; the playlist you're editing has its own Playlist Editor window |
 
 The windows float and drag like the others (drag any part that isn't a control) but can't be
 resized. The Media Library stays a regular window in the skin's colours. In classic mode the

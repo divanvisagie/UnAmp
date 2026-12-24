@@ -4,7 +4,7 @@ Date: 2026-10-10
 
 ## Status
 
-Proposed
+Accepted
 
 ## Context
 
@@ -83,13 +83,17 @@ We will save playlists as TOML, inside the library they belong to when there is 
      duration within two seconds, preferring the same album;
   4. otherwise the track is shown greyed out, marked "Not found", with a Remove button.
 
+  Step 2 also applies during the walk, when just one file in the library has that ending. A file
+  found by its path ending is turned down if its tags name both a different artist and a different
+  title, as with two albums that both have a `Greatest Hits/01 Intro.mp3`.
+
   Several equally good matches count as not found, so UnAmp never silently guesses. A track
   found somewhere new has its `path` updated and the playlist saved, so each move is searched
   for once.
 - **The session.** The current playlist and queue use the same format and lookup, as
   `$XDG_STATE_HOME/unamp/session.toml` (`~/.local/state/unamp/`), falling back to the data
   directory where there is no state directory (`dirs::state_dir()` is `None` on macOS). On first
-  run, an existing `playlist.m3u8` and `queue.m3u8` are imported. If accepted, this supersedes
+  run, an existing `playlist.m3u8` and `queue.m3u8` are imported. This supersedes
   ADR-0013's format and location; its save-after-every-change rule stays.
 
 ## Consequences

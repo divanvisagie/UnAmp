@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::PictureType;
-use lofty::tag::Accessor;
+use lofty::tag::{Accessor, ItemKey};
 
 /// Extensions UnAmp lists and tries to decode (symphonia's formats).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
@@ -39,6 +39,8 @@ pub struct TrackInfo {
     pub bitrate_kbps: Option<u32>,
     pub sample_rate: Option<u32>,
     pub channels: Option<u8>,
+    /// MusicBrainz recording ID, in files tagged with Picard or beets.
+    pub mbid: Option<String>,
 }
 
 impl TrackInfo {
@@ -78,6 +80,10 @@ pub fn read_track_info(path: &Path) -> TrackInfo {
         info.artist = tag.artist().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         info.album = tag.album().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         info.track = tag.track();
+        info.mbid = tag
+            .get_string(ItemKey::MusicBrainzRecordingId)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
     info
 }

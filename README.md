@@ -56,23 +56,28 @@ release also ships an AppImage and an unsigned macOS `.dmg`, built automatically
 - Plays MP3, FLAC, Ogg Vorbis, WAV, AAC/ALAC (`.m4a`), AIFF, CAF and MKA via symphonia
 - Reads tags (title, artist, album, track number, duration, bitrate) for the folder you're viewing
 - Album art from embedded covers, or `cover`/`folder`/`front`/`album` images beside the tracks
-- Playlist: double-click a track in the library to play its folder from there, or right-click to
-  add tracks or whole folders to the playlist. Drag rows to reorder the playlist or the queue
-- Up-next queue: right-click any track for **Play next** or **Add to queue**. Queued tracks play
-  before the playlist carries on from where it was, show as `[1]`, `[2]` in the playlist (classic
-  skins too), and Previous walks back through everything you heard
-  ([ADR-0012](docs/adr/0012-up-next-queue.md))
+- The queue is what plays: double-click a track in the library to play its folder from there, or
+  right-click for **Play next** or **Add to queue**. Tracks to play next show as `[1]`, `[2]`, and
+  Previous walks back through what you heard
+- The playlist is what you're putting together, on its own tab of the Playlist window, so playing
+  other things never changes it. Drag tracks or whole albums in from the library, or right-click to
+  add them, and drag rows to reorder. Playing it fills the queue
+  ([ADR-0036](docs/adr/0036-queue-plays-playlist-is-edited.md))
 - Media controls (MPRIS): shows up in GNOME's notification-panel mini player with art and
   controls, and works with media keys, headset buttons and `playerctl`. Optional: without a
   D-Bus session it's simply off ([ADR-0016](docs/adr/0016-mpris-media-controls.md))
-- The playlist and queue are saved as you go and restored on startup, as standard M3U files other
-  players can open ([ADR-0013](docs/adr/0013-save-session-as-m3u.md))
+- Saved playlists, listed in the Media Library's sidebar: click one to open it, double-click to play
+  it, right-click to rename or delete it. Right-click a folder and choose **Use as library** to keep
+  its playlists inside it, so every computer that mounts the share has them. Tracks that have moved
+  or been renamed are found again by path, then by tags
+  ([ADR-0027](docs/adr/0027-saved-playlists-in-toml-with-library-roots.md))
+- The playlist and queue are saved as you go and restored on startup
 - Shuffle, repeat (off / all / one), seek, volume
 - Spectrum analyzer with falling peak caps; elapsed/remaining time (click the time to toggle)
 - Network-safe: files are opened, probed and tag-read on worker threads, never on the UI thread
   ([ADR-0004](docs/adr/0004-file-io-off-ui-thread.md))
 
-Not yet: Opus, recursive folder play, named playlists (load/save list), resume-at-position, custom EQ presets.
+Not yet: Opus, recursive folder play, resume-at-position, custom EQ presets.
 
 ## Keyboard
 
@@ -88,6 +93,7 @@ The classic bottom row, with nothing focused:
 | `←` / `→` | Seek 5 s |
 | `M` | Mute / unmute (or click the speaker) |
 | `Ctrl+F` | Search the Media Library |
+| `Ctrl+S` | Save the playlist |
 
 ## Skins
 
@@ -162,9 +168,24 @@ make install
 
 Settings are saved on exit to `~/.config/unamp/config.toml`: last folder, volume, shuffle,
 repeat, time display mode, equalizer settings, skin and which windows are open. Window positions and
-sizes are kept by eframe in `~/.local/share/unamp/`, next to `playlist.m3u8` and `queue.m3u8`.
-Those are ordinary extended M3U playlists; UnAmp marks where you were with `#UNAMP-CURRENT` and
-`#UNAMP-PLAYING` comment lines, which other players ignore.
+sizes are kept by eframe in `~/.local/share/unamp/`, and the current playlist and queue in
+`~/.local/state/unamp/session.toml`. The `playlist.m3u8` and `queue.m3u8` of UnAmp 0.2.1 and earlier
+are imported the first time.
+
+Saved playlists are TOML files, one each: in `.unamp/playlists/` inside the library folder that holds
+all their tracks, with paths relative to it, or else in `~/.local/share/unamp/playlists/`. Only
+`path` is required; the rest is for finding a track that has moved.
+
+```toml
+name = "Sunday Morning"
+
+[[track]]
+path = "Nils Frahm/Spaces/03 Says.flac"
+title = "Says"
+artist = "Nils Frahm"
+album = "Spaces"
+duration = 498.2
+```
 
 Saved EQ profiles live in `~/.config/unamp/eq.toml`, one table per profile:
 

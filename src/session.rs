@@ -1,157 +1,193 @@
-//! Saves and restores the playlist and up-next queue as extended M3U
-//! files in UnAmp's data directory, so they survive restarts and can be
-//! opened by other players (see ADR-0013).
+//! Saves and restores the queue, the playlist being edited and which saved
+//! playlist that is, so they survive restarts (see ADR-0027). They're kept
+//! as `session.toml` in the state directory, in the saved playlists' format.
 //!
-//! UnAmp marks where you were with comment lines other players ignore:
-//! `#UNAMP-CURRENT` before the current playlist entry, and
-//! `#UNAMP-PLAYING` before a queued track that was playing.
+//! Before ADR-0027 the session was two M3U files in the data directory;
+//! those are read when there's no `session.toml` yet.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::library::Track;
 use crate::metadata::TrackInfo;
-use crate::playlist::Session;
+use crate::playlist::Opened;
+use crate::playlist_file::{self, Entry, Saved};
+use crate::queue;
 
-pub const PLAYLIST_FILE: &str = "playlist.m3u8";
-pub const QUEUE_FILE: &str = "queue.m3u8";
-const CURRENT: &str = "#UNAMP-CURRENT";
-const PLAYING: &str = "#UNAMP-PLAYING";
+const FILE: &str = "session.toml";
 
-/// `~/.local/share/unamp` (or `$XDG_DATA_HOME/unamp`).
+/// `~/.local/state/unamp` (or `$XDG_STATE_HOME/unamp`), or the data
+/// directory where there's no state directory, as on a Mac.
 pub fn dir() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("unamp"))
+    dirs::state_dir().or_else(dirs::data_dir).map(|d| d.join("unamp"))
 }
 
-/// Loads the saved session; missing or unreadable files give an empty one.
-/// Paths aren't checked: a share that's offline now may be back by the
-/// time a track comes up, and stat-ing it here could hang startup.
-pub fn load(dir: &Path) -> Session {
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
-    let mut session = Session::default();
-    for (i, entry) in parse(&read(PLAYLIST_FILE), dir).into_iter().enumerate() {
-        if entry.marker == Some(CURRENT) {
-            session.current = Some(i);
-        }
-        session.tracks.push(entry.track);
-    }
-    for entry in parse(&read(QUEUE_FILE), dir) {
-        if entry.marker == Some(PLAYING) && session.playing_queued.is_none() {
-            session.playing_queued = Some(entry.track);
-        } else {
-            session.queue.push(entry.track);
-        }
-    }
-    session
+/// Everything kept between runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Session {
+    pub queue: queue::Saved,
+    pub playlist: Vec<Track>,
+    pub opened: Option<Opened>,
 }
 
-/// Writes both files, each via a temporary file and a rename so a crash
-/// mid-write never leaves a truncated playlist.
+/// The format since the queue became what plays (ADR-0036).
+const VERSION: u32 = 2;
+
+/// The session as written. Values come before tables, as TOML wants.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Document {
+    version: u32,
+    /// Index of the current track in the queue, from 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current: Option<usize>,
+    /// How many after it were asked for with Play next.
+    up_next: usize,
+    /// The saved playlist that's open, and whether it's been changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opened: Option<OpenedEntry>,
+    /// Only before version 2: a queued track that was playing.
+    #[serde(skip_serializing)]
+    playing_queued: Option<Entry>,
+    /// The playlist being edited.
+    #[serde(rename = "track", skip_serializing_if = "Vec::is_empty")]
+    tracks: Vec<Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queue: Vec<Entry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OpenedEntry {
+    #[serde(default)]
+    edited: bool,
+    #[serde(flatten)]
+    saved: Saved,
+}
+
+/// Loads the saved session, or the M3U one from before ADR-0027 in
+/// `legacy`. Nothing saved is an empty session. Paths aren't checked: a
+/// share that's offline now may be back by the time a track comes up, and
+/// stat-ing it here could hang startup.
+pub fn load(dir: &Path, legacy: Option<&Path>) -> Result<Session, String> {
+    let file = dir.join(FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(legacy.map(m3u::load).unwrap_or_default());
+        }
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let doc: Document = toml::from_str(&text).map_err(|e| {
+        // The next save replaces it, so keep what's there.
+        let _ = std::fs::copy(&file, file.with_extension("toml.bak"));
+        format!("{}: {e}", file.display())
+    })?;
+    let tracks = |entries: Vec<Entry>| -> Vec<Track> {
+        entries.into_iter().map(|e| e.track(None)).collect()
+    };
+    let opened = doc.opened.map(|o| Opened { saved: o.saved, edited: o.edited });
+    let (playlist, queue) = (tracks(doc.tracks), tracks(doc.queue));
+    if doc.version < VERSION {
+        let playing = doc.playing_queued.map(|e| e.track(None));
+        return Ok(Session { opened, ..from_playing_playlist(playlist, doc.current, queue, playing) });
+    }
+    let queue = queue::Saved { tracks: queue, current: doc.current, up_next: doc.up_next };
+    Ok(Session { queue, playlist, opened })
+}
+
+/// Before ADR-0036 the playlist was what played, with `up_next` in front of
+/// it. That becomes the queue, and the playlist is kept for editing too.
+fn from_playing_playlist(
+    playlist: Vec<Track>,
+    current: Option<usize>,
+    up_next: Vec<Track>,
+    playing_queued: Option<Track>,
+) -> Session {
+    let mut tracks = playlist.clone();
+    let mut current = current.filter(|&c| c < tracks.len());
+    let mut at = current.map_or(0, |c| c + 1);
+    if let Some(playing) = playing_queued {
+        tracks.insert(at, playing);
+        current = Some(at);
+        at += 1;
+    }
+    let count = up_next.len();
+    tracks.splice(at..at, up_next);
+    let queue = queue::Saved { tracks, current, up_next: count };
+    Session { queue, playlist, opened: None }
+}
+
 pub fn save(dir: &Path, session: &Session) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let playlist = session
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t, (session.current == Some(i)).then_some(CURRENT)));
-    let queue = session
-        .playing_queued
-        .iter()
-        .map(|t| (t, Some(PLAYING)))
-        .chain(session.queue.iter().map(|t| (t, None)));
-    write_atomic(&dir.join(PLAYLIST_FILE), &render(playlist))?;
-    write_atomic(&dir.join(QUEUE_FILE), &render(queue))
+    let entries = |tracks: &[Track]| tracks.iter().map(|t| Entry::new(t, None)).collect();
+    let doc = Document {
+        version: VERSION,
+        current: session.queue.current,
+        up_next: session.queue.up_next,
+        opened: session
+            .opened
+            .clone()
+            .map(|o| OpenedEntry { edited: o.edited, saved: o.saved }),
+        playing_queued: None,
+        tracks: entries(&session.playlist),
+        queue: entries(&session.queue.tracks),
+    };
+    let text = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    playlist_file::write_atomic(&dir.join(FILE), &text)
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let tmp = path.with_extension("m3u8.tmp");
-    std::fs::write(&tmp, text)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
+/// Reads the session UnAmp kept up to 0.2.1 (ADR-0013): `playlist.m3u8` and
+/// `queue.m3u8`, with comment lines marking where you were.
+mod m3u {
+    use super::*;
 
-fn render<'a>(entries: impl Iterator<Item = (&'a Track, Option<&'static str>)>) -> String {
-    let mut out = String::from("#EXTM3U\n");
-    for (track, marker) in entries {
-        let path = track.path.to_string_lossy();
-        // A newline in a path would split the entry; such files can't be
-        // represented in M3U, so they're left out.
-        if path.contains(['\n', '\r']) {
-            continue;
-        }
-        if let Some(marker) = marker {
-            out.push_str(marker);
-            out.push('\n');
-        }
-        let secs = track.duration().map(|d| d.as_secs() as i64).unwrap_or(-1);
-        // Only real tag info is written, so it isn't mistaken for tags on reload.
-        let title = track
-            .info
-            .as_ref()
-            .map(|i| i.display_title(&track.path).replace(['\n', '\r'], " "))
-            .unwrap_or_default();
-        out.push_str(&format!("#EXTINF:{secs},{title}\n{path}\n"));
+    const CURRENT: &str = "#UNAMP-CURRENT";
+    const PLAYING: &str = "#UNAMP-PLAYING";
+
+    pub fn load(dir: &Path) -> Session {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let playlist = parse(&read("playlist.m3u8"), dir);
+        let current = playlist.iter().position(|e| e.marker == Some(CURRENT));
+        let mut queue = parse(&read("queue.m3u8"), dir);
+        let playing = queue.iter().position(|e| e.marker == Some(PLAYING)).map(|i| queue.remove(i).track);
+        let tracks = |entries: Vec<Entry>| entries.into_iter().map(|e| e.track).collect();
+        from_playing_playlist(tracks(playlist), current, tracks(queue), playing)
     }
-    out
-}
 
-struct Entry {
-    track: Track,
-    marker: Option<&'static str>,
-}
+    pub struct Entry {
+        pub track: Track,
+        pub marker: Option<&'static str>,
+    }
 
-/// Parses extended or plain M3U. Relative paths resolve against `base`.
-/// `#EXTINF` titles and durations become the track's provisional info, so
-/// restored lists show names and lengths without re-reading tags.
-fn parse(text: &str, base: &Path) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    let mut extinf: Option<(Option<Duration>, Option<String>)> = None;
-    let mut marker = None;
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("#EXTINF:") {
-            let (secs, title) = rest.split_once(',').unwrap_or((rest, ""));
-            let duration = secs
-                .trim()
-                .parse::<i64>()
-                .ok()
-                .filter(|&s| s > 0)
-                .map(|s| Duration::from_secs(s as u64));
-            let title = Some(title.trim().to_string()).filter(|t| !t.is_empty());
-            extinf = Some((duration, title));
-            continue;
-        }
-        if line == CURRENT {
-            marker = Some(CURRENT);
-            continue;
-        }
-        if line == PLAYING {
-            marker = Some(PLAYING);
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        let path = Path::new(line);
-        let path = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
-        let mut track = Track::new(path);
-        if let Some((duration, title)) = extinf.take() {
-            if duration.is_some() || title.is_some() {
-                track.info = Some(TrackInfo {
+    /// Parses extended or plain M3U. Relative paths resolve against `base`.
+    /// `#EXTINF` titles and durations become the track's provisional info.
+    pub fn parse(text: &str, base: &Path) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        let mut info: Option<TrackInfo> = None;
+        let mut marker = None;
+        for line in text.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("#EXTINF:") {
+                let (secs, title) = rest.split_once(',').unwrap_or((rest, ""));
+                let secs = secs.trim().parse::<u64>().ok().filter(|&s| s > 0);
+                let title = Some(title.trim().to_string()).filter(|t| !t.is_empty());
+                info = (secs.is_some() || title.is_some()).then(|| TrackInfo {
                     title,
-                    duration,
+                    duration: secs.map(Duration::from_secs),
                     ..Default::default()
                 });
+            } else if line == CURRENT {
+                marker = Some(CURRENT);
+            } else if line == PLAYING {
+                marker = Some(PLAYING);
+            } else if !line.is_empty() && !line.starts_with('#') {
+                let mut track = Track::new(base.join(line));
+                track.info = info.take();
+                entries.push(Entry { track, marker: marker.take() });
             }
         }
-        entries.push(Entry {
-            track,
-            marker: marker.take(),
-        });
+        entries
     }
-    entries
 }
 
 #[cfg(test)]
@@ -176,53 +212,97 @@ mod tests {
         dir
     }
 
+    fn intro() -> Track {
+        track("/m/01 Intro.flac", Some("Intro"), Some(65))
+    }
+
+    fn song() -> Track {
+        track("/m/02 Song.flac", None, None)
+    }
+
+    /// What playing the second of two tracks, with one queued track playing
+    /// and one waiting, becomes.
+    fn session() -> Session {
+        let now = track("/nas/now.mp3", Some("Now"), Some(180));
+        let next = track("/nas/q.mp3", Some("Q"), Some(200));
+        Session {
+            queue: queue::Saved { tracks: vec![intro(), song(), now, next], current: Some(2), up_next: 1 },
+            playlist: vec![intro(), song()],
+            opened: None,
+        }
+    }
+
     #[test]
-    fn session_round_trips_through_m3u_files() {
+    fn session_round_trips() {
         let dir = temp_dir("roundtrip");
-        let session = Session {
-            tracks: vec![
-                track("/m/01 Intro.flac", Some("Band - Intro"), Some(65)),
-                track("/m/02 Song.flac", None, None),
-            ],
-            current: Some(1),
-            queue: vec![track("/nas/q.mp3", Some("Q"), Some(200))],
-            playing_queued: Some(track("/nas/now.mp3", Some("Now"), Some(180))),
-        };
-        save(&dir, &session).unwrap();
-        assert_eq!(load(&dir), session);
+        for root in [None, Some(PathBuf::from("/m"))] {
+            let saved = Saved { name: "Mix".into(), file: "/m/x.toml".into(), root };
+            let session = Session { opened: Some(Opened { saved, edited: true }), ..session() };
+            save(&dir, &session).unwrap();
+            assert_eq!(load(&dir, None), Ok(session));
+        }
+        save(&dir, &Session::default()).unwrap();
+        assert_eq!(load(&dir, None), Ok(Session::default()));
         // No temp files left behind.
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn missing_files_load_as_empty() {
-        assert_eq!(load(&temp_dir("missing")), Session::default());
+    fn missing_files_load_as_empty_and_broken_ones_say_so() {
+        let dir = temp_dir("missing");
+        assert_eq!(load(&dir, Some(&dir)), Ok(Session::default()));
+        playlist_file::write_atomic(&dir.join(FILE), "current = ").unwrap();
+        assert!(load(&dir, None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn written_playlist_is_plain_extended_m3u() {
-        let text = render(
-            [(&track("/m/a.mp3", Some("A - B"), Some(61)), Some(CURRENT))].into_iter(),
-        );
-        assert_eq!(text, "#EXTM3U\n#UNAMP-CURRENT\n#EXTINF:61,A - B\n/m/a.mp3\n");
+    fn the_m3u_session_is_imported_until_theres_a_toml_one() {
+        let (dir, old) = (temp_dir("import"), temp_dir("import-m3u"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("playlist.m3u8"),
+            "#EXTM3U\n#EXTINF:65,Intro\n/m/01 Intro.flac\n#UNAMP-CURRENT\n#EXTINF:-1,\n/m/02 Song.flac\n",
+        )
+        .unwrap();
+        std::fs::write(
+            old.join("queue.m3u8"),
+            "#EXTM3U\n#UNAMP-PLAYING\n#EXTINF:180,Now\n/nas/now.mp3\n#EXTINF:200,Q\n/nas/q.mp3\n",
+        )
+        .unwrap();
+        assert_eq!(load(&dir, Some(&old)), Ok(session()));
+        save(&dir, &Session::default()).unwrap();
+        assert_eq!(load(&dir, Some(&old)), Ok(Session::default()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&old);
+    }
+
+    #[test]
+    fn a_session_from_before_the_queue_was_separate_keeps_both_lists() {
+        let dir = temp_dir("version1");
+        playlist_file::write_atomic(
+            &dir.join(FILE),
+            "current = 0\n[opened]\nedited = true\nname = \"Mix\"\nfile = \"/m/x.toml\"\n\
+             [[track]]\npath = \"/m/a.mp3\"\n[[track]]\npath = \"/m/b.mp3\"\n[[queue]]\npath = \"/m/q.mp3\"\n",
+        )
+        .unwrap();
+        let session = load(&dir, None).unwrap();
+        let at = |p: &str| Track::new(p.into());
+        assert_eq!(session.playlist, [at("/m/a.mp3"), at("/m/b.mp3")]);
+        assert!(session.opened.unwrap().edited);
+        let tracks = vec![at("/m/a.mp3"), at("/m/q.mp3"), at("/m/b.mp3")];
+        assert_eq!(session.queue, queue::Saved { tracks, current: Some(0), up_next: 1 });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn parses_foreign_m3u_with_relative_paths_crlf_and_comments() {
         let text = "#EXTM3U\r\n# made by Winamp\r\n#EXTINF:-1,\r\nAlbum/01.mp3\r\n\r\n/abs/02.ogg\r\n";
-        let entries = parse(text, Path::new("/home/u/Music"));
+        let entries = m3u::parse(text, Path::new("/home/u/Music"));
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].track.path, PathBuf::from("/home/u/Music/Album/01.mp3"));
-        assert_eq!(entries[0].track.info, None);
+        assert_eq!(entries[0].track, Track::new("/home/u/Music/Album/01.mp3".into()));
         assert_eq!(entries[1].track.path, PathBuf::from("/abs/02.ogg"));
         assert!(entries.iter().all(|e| e.marker.is_none()));
-    }
-
-    #[test]
-    fn paths_with_newlines_are_skipped() {
-        let text = render([(&track("/m/bad\nname.mp3", None, None), None)].into_iter());
-        assert_eq!(text, "#EXTM3U\n");
     }
 }

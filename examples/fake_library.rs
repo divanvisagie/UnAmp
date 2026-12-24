@@ -1,12 +1,12 @@
 //! Builds a throwaway UnAmp setup for `make screenshot`: a home folder
 //! with a library of fake, synthesised songs (tagged WAVs with cover art),
-//! plus the config and saved playlist UnAmp starts from.
+//! plus the config and session UnAmp starts from, and a saved playlist.
 //!
 //!     cargo run --release --example fake_library -- <dir>
 //!
 //! Lays out `<dir>/home/Music/<artist>/<album>/`, `<dir>/config` and
-//! `<dir>/data`, for running UnAmp with `HOME`, `XDG_CONFIG_HOME` and
-//! `XDG_DATA_HOME` pointing there.
+//! `<dir>/state`, for running UnAmp with `HOME`, `XDG_CONFIG_HOME` and
+//! `XDG_STATE_HOME` pointing there.
 
 use std::f32::consts::TAU;
 use std::fs;
@@ -96,7 +96,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             write_wav(&path, &song(album, a * 7 + t, secs))?;
             tag(&path, album, title, t as u32 + 1)?;
             // As UnAmp saves it: the playlist shows this until tags are read.
-            tracks.push(format!("#EXTINF:{secs},{} - {title}\n{}\n", album.artist, path.display()));
+            tracks.push(format!(
+                "[[track]]\npath = {:?}\ntitle = {title:?}\nartist = {:?}\nalbum = {:?}\nduration = {secs}.0\n",
+                path.display().to_string(),
+                album.artist,
+                album.title
+            ));
         }
         album_dirs.push((dir, tracks));
     }
@@ -115,17 +120,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     )?;
 
-    // The playlist: the playing album, then one more.
-    let data = root.join("data").join("unamp");
-    fs::create_dir_all(&data)?;
-    let mut m3u = String::from("#EXTM3U\n");
-    for (i, entry) in album_dirs[PLAYING].1.iter().chain(&album_dirs[1].1).enumerate() {
-        if i == 1 {
-            m3u.push_str("#UNAMP-CURRENT\n");
-        }
-        m3u.push_str(entry);
-    }
-    fs::write(data.join("playlist.m3u8"), m3u)?;
+    // The queue and playlist: the playing album, then one more, on its second track.
+    // It's also saved, in the Music folder as a library (ADR-0027).
+    let tracks: String = album_dirs[PLAYING].1.iter().chain(&album_dirs[1].1).cloned().collect();
+    let saved = music.join(".unamp").join("playlists");
+    fs::create_dir_all(&saved)?;
+    let relative = tracks.replace(&format!("{}/", music.display()), "");
+    let file = saved.join("Friday Deploy.toml");
+    fs::write(&file, format!("name = \"Friday Deploy\"\n{relative}"))?;
+    let state = root.join("state").join("unamp");
+    fs::create_dir_all(&state)?;
+    fs::write(
+        state.join("session.toml"),
+        format!(
+            "version = 2\ncurrent = 1\n[opened]\nname = \"Friday Deploy\"\nfile = {:?}\nroot = {:?}\n{tracks}{}",
+            file.display().to_string(),
+            music.display().to_string(),
+            tracks.replace("[[track]]", "[[queue]]")
+        ),
+    )?;
     Ok(())
 }
 

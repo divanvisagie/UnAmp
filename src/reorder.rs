@@ -1,5 +1,5 @@
 //! Drag-to-reorder for lists of rows, shared by the egui playlist and queue
-//! and the classic skin playlist.
+//! and the classic skin's queue.
 //!
 //! Each frame: call `row` for every visible row (with its screen rect),
 //! scroll by `edge_scroll` when it says to, then call `finish`, which draws
@@ -7,10 +7,10 @@
 
 use egui::{Color32, Rect, Stroke};
 
-use crate::playlist;
+use crate::queue;
 
-/// Which list a drag belongs to. The egui and classic playlists are the
-/// same list, and only one of them is on screen at a time.
+/// Which list a drag belongs to. The egui and classic queues are the same
+/// list, and only one of them is on screen at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragList {
     Playlist,
@@ -62,16 +62,7 @@ impl Reorder {
         if !self.active(list) {
             return None;
         }
-        let p = ui.input(|i| i.pointer.interact_pos())?;
-        let direction = if p.y < area.top() + edge {
-            1.0
-        } else if p.y > area.bottom() - edge {
-            -1.0
-        } else {
-            return None;
-        };
-        ui.ctx().request_repaint();
-        Some(direction)
+        near_edge(ui, area, edge)
     }
 
     /// Draws the drop line in `color` within `area` and, once the pointer
@@ -91,11 +82,25 @@ impl Reorder {
         if ui.input(|i| !i.pointer.any_down()) {
             self.dragging = None;
             let (gap, _) = gap?;
-            let to = playlist::drop_index(from, gap);
+            let to = queue::drop_index(from, gap);
             return (to != from).then_some((from, to));
         }
         None
     }
+}
+
+/// `Reorder::edge_scroll` for any drag.
+pub fn near_edge(ui: &egui::Ui, area: Rect, edge: f32) -> Option<f32> {
+    let p = ui.input(|i| i.pointer.interact_pos())?;
+    let direction = if p.y < area.top() + edge {
+        1.0
+    } else if p.y > area.bottom() - edge {
+        -1.0
+    } else {
+        return None;
+    };
+    ui.ctx().request_repaint();
+    Some(direction)
 }
 
 #[cfg(test)]

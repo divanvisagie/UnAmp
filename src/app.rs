@@ -1,22 +1,28 @@
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::classic::{self, ClassicSkin};
-use crate::command::{Command, PlaylistAction, Window, with_queue_marker};
-use crate::config::{AppConfig, Repeat};
+use crate::command::{Command, PlaylistAction, QueueAction, Window, with_queue_marker};
+use crate::config::{AppConfig, ListTab, Repeat};
 use crate::display;
 use crate::eq::{self, EqParams, EqSnapshot};
 use crate::eq_profiles::{self, Profiles};
+use crate::finder::Finder;
 use crate::layout::{self, Snapper};
 use crate::library::{self, Library, Track, TrackAction};
 use crate::metadata::{self, TrackInfo};
 use crate::mpris::{self, Mpris};
 use crate::player::{Engine, PlayState};
 use crate::playlist::Playlist;
+use crate::playlist_file::Saved;
+use crate::playlists::{self, Playlists};
+use crate::queue::Queue;
 use crate::reorder::{DragList, Reorder};
 use crate::screenshot::{self, Screenshot};
 use crate::session;
 use crate::skin::{self, Palette, Skin};
+use crate::track_list;
 use crate::visualizer::Visualizer;
 use crate::waveform::{self, WaveColors, Waveforms};
 use patina::frame::{self, TitleBar};
@@ -41,6 +47,7 @@ const SEARCH_BOX: &str = "library_search";
 /// Fresh tags and cover for the now-playing track, read off the UI thread.
 struct NowPlayingResult {
     generation: u64,
+    path: PathBuf,
     info: TrackInfo,
     art: Option<image::RgbaImage>,
     /// `file://` URL of the art in UnAmp's cache, for media controls.
@@ -50,9 +57,23 @@ struct NowPlayingResult {
 pub struct UnAmpApp {
     config: AppConfig,
     library: Library,
+    /// What's playing and what plays next.
+    queue: Queue,
+    /// The saved playlist the queue was filled from, whose moved tracks are
+    /// updated too.
+    playing_from: Option<Saved>,
+    /// The playlist being edited, which playing doesn't touch (ADR-0036).
     playlist: Playlist,
-    /// Playlist revision last written to disk.
-    saved_revision: u64,
+    /// Saved playlists (ADR-0027).
+    playlists: Playlists,
+    /// Looks for tracks whose files have moved.
+    finder: Finder,
+    /// A track to play once `finder` says where it is.
+    awaiting: Option<PathBuf>,
+    /// The current track came up by itself, so if it's gone the next one plays.
+    started_auto: bool,
+    /// Queue and playlist revisions last written to disk.
+    saved_revision: (u64, u64),
     /// Why the last save of the playlist/queue failed, shown in the status bar.
     session_error: Option<String>,
     engine: Engine,
@@ -102,10 +123,17 @@ impl UnAmpApp {
         // as GNOME does; Patina keeps them rounded unless asked (0.1.17).
         frame::set_square_when_maximised(&cc.egui_ctx, true);
         let library = Library::new(config.browse_path.clone(), &cc.egui_ctx);
-        let playlist = session::dir()
-            .map(|dir| Playlist::restore(session::load(&dir)))
-            .unwrap_or_default();
-        let saved_revision = playlist.revision();
+        let legacy = dirs::data_dir().map(|d| d.join("unamp"));
+        let (session, session_error) = match session::dir()
+            .map(|dir| session::load(&dir, legacy.as_deref()))
+            .unwrap_or_else(|| Ok(Default::default()))
+        {
+            Ok(session) => (session, None),
+            Err(e) => (Default::default(), Some(format!("Couldn't restore the playlist: {e}"))),
+        };
+        let queue = Queue::restore(session.queue);
+        let playlist = Playlist::restore(session.playlist, session.opened);
+        let saved_revision = (queue.revision(), playlist.revision());
         let eq = EqParams::new(config.eq_enabled, config.eq_preamp, config.eq_bands);
         let engine = Engine::new(effective_volume(&config), Arc::clone(&eq));
         let (eq_profiles, eq_profiles_error) = match Profiles::load() {
@@ -129,9 +157,15 @@ impl UnAmpApp {
         Self {
             config,
             library,
+            queue,
+            playing_from: None,
             playlist,
+            playlists: Playlists::new(&cc.egui_ctx),
+            finder: Finder::default(),
+            awaiting: None,
+            started_auto: false,
             saved_revision,
-            session_error: None,
+            session_error,
             engine,
             visualizer,
             waveforms: Waveforms::default(),
@@ -161,7 +195,137 @@ impl UnAmpApp {
         }
     }
 
+    /// Looks for the queue's and playlist's tracks that aren't where they
+    /// were, starting with the library that `near` is in.
+    fn find_tracks(&mut self, near: Option<&Path>, ctx: &egui::Context) {
+        let roots = self.playlists.roots(near);
+        let tracks = [self.queue.tracks(), self.playlist.tracks()].concat();
+        self.finder.start(tracks, roots, ctx);
+    }
+
+    /// The current track's file isn't there: play it from wherever it's
+    /// moved to. The whole queue is looked for at once, so the library is
+    /// walked at most once for it.
+    fn track_not_found(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let Some(track) = self.queue.now_playing().cloned() else {
+            return;
+        };
+        if track.path != path {
+            // Found while the old path was being opened.
+            let auto = self.started_auto;
+            self.start_track(track, ctx);
+            self.started_auto = auto;
+            return;
+        }
+        if track.missing && self.started_auto {
+            self.give_up_on(&path, ctx);
+            return;
+        }
+        if !self.finder.is_looking_for(&path) {
+            let root = self.playing_from.as_ref().and_then(|s| s.root.clone());
+            self.find_tracks(Some(root.as_deref().unwrap_or(&path)), ctx);
+        } else if self.finder.is_walking() && self.started_auto {
+            self.give_up_on(&path, ctx);
+            return;
+        }
+        self.awaiting = Some(path);
+    }
+
+    /// Carries on without a track, unless it was picked by hand.
+    fn give_up_on(&mut self, path: &Path, ctx: &egui::Context) {
+        self.awaiting = None;
+        // With nothing left to find, stop rather than go round in circles.
+        let more = self.queue.tracks().iter().any(|t| !t.missing);
+        if self.started_auto && more {
+            // Not as the end of a track, or Repeat One would try it for ever.
+            self.next(false, ctx);
+            self.started_auto = true;
+        } else {
+            self.engine.error = Some(format!("Not found: {}", metadata::file_stem(path)));
+        }
+    }
+
+    fn poll_finder(&mut self, ctx: &egui::Context) {
+        for found in self.finder.poll() {
+            self.queue.apply_found(&found);
+            self.playlist.apply_found(&found);
+            if !found.moves.is_empty() {
+                let opened = self.playlist.opened().map(|o| &o.saved);
+                let playing = self.playing_from.as_ref().filter(|p| opened.is_none_or(|o| o.file != p.file));
+                for saved in opened.into_iter().chain(playing) {
+                    self.playlists.update_paths(saved.clone(), found.moves.clone());
+                }
+            }
+            let Some(path) = self.awaiting.clone() else {
+                continue;
+            };
+            if found.moves.contains_key(&path) || found.present.contains(&path) {
+                if let Some(track) = self.queue.now_playing().cloned() {
+                    let auto = self.started_auto;
+                    self.start_track(track, ctx);
+                    self.started_auto = auto;
+                }
+            } else if found.missing.contains(&path) || self.started_auto {
+                // Still being looked for counts too, if it came up by
+                // itself: walking a big library is a long silence.
+                self.give_up_on(&path, ctx);
+            }
+        }
+    }
+
+    fn poll_playlists(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.library.places_changed) {
+            let known = self.config.libraries.iter().cloned();
+            self.playlists.look_in(self.library.library_candidates().chain(known));
+        }
+        for event in self.playlists.poll() {
+            match event {
+                playlists::Event::Opened { saved, play, tracks } => {
+                    let root = saved.root.clone();
+                    if play {
+                        self.play_tracks(tracks, 0, Some(saved), ctx);
+                        self.started_auto = true;
+                    } else {
+                        self.playlist.open(saved, tracks);
+                        self.config.list_tab = ListTab::Playlist;
+                        self.config.show_playlist = true;
+                    }
+                    self.find_tracks(root.as_deref(), ctx);
+                }
+                playlists::Event::Saved { saved, version, infos } => {
+                    self.playlist.saved(saved, version);
+                    for (path, info) in infos {
+                        self.queue.set_info(&path, &info);
+                        self.playlist.set_info(&path, &info);
+                    }
+                }
+                playlists::Event::Renamed { from, to } => self.playlist.saved_moved(&from, Some(to)),
+                playlists::Event::Deleted(saved) => self.playlist.saved_moved(&saved, None),
+                playlists::Event::LibraryMarked(dir) => {
+                    if !self.config.libraries.contains(&dir) {
+                        self.config.libraries.push(dir);
+                    }
+                }
+                playlists::Event::Failed(_) => {}
+            }
+        }
+        // Remembered, as one that isn't a sidebar location is otherwise only
+        // looked in while a folder inside it is open.
+        for root in self.playlists.roots(None) {
+            if !self.config.libraries.contains(&root) {
+                self.config.libraries.push(root);
+            }
+        }
+    }
+
+    fn save_playlist(&mut self, saved: Saved, replace: bool) {
+        let tracks = self.playlist.tracks().to_vec();
+        self.playlists.save(saved, replace, tracks, self.playlist.version());
+    }
+
     fn start_track(&mut self, track: Track, ctx: &egui::Context) {
+        self.awaiting = None;
+        self.started_auto = false;
         self.engine.play(track.path.clone(), track.duration(), ctx);
         self.now_info = track.info.clone();
         self.track_serial += 1;
@@ -185,6 +349,7 @@ impl UnAmpApp {
                 .map(|p| mpris::file_url(&p));
             let _ = tx.send(NowPlayingResult {
                 generation,
+                path: track.path,
                 info,
                 art,
                 art_url,
@@ -196,6 +361,7 @@ impl UnAmpApp {
     fn poll_now_playing(&mut self, ctx: &egui::Context) {
         while let Ok(NowPlayingResult {
             generation,
+            path,
             info,
             art,
             art_url,
@@ -204,7 +370,12 @@ impl UnAmpApp {
             if generation != self.art_generation {
                 continue;
             }
-            self.now_info = Some(info);
+            // No tags at all may just mean the file has moved.
+            if info != TrackInfo::default() {
+                self.queue.set_info(&path, &info);
+                self.playlist.set_info(&path, &info);
+                self.now_info = Some(info);
+            }
             self.art_url = art_url;
             self.art = art.map(|img| {
                 let size = [img.width() as usize, img.height() as usize];
@@ -214,24 +385,41 @@ impl UnAmpApp {
         }
     }
 
-    /// Plays what the library is showing (the folder, or search results)
-    /// as the new playlist, starting at `index`.
-    fn play_from_folder(&mut self, index: usize, ctx: &egui::Context) {
-        self.playlist
-            .replace(self.library.visible_tracks().to_vec(), index);
-        if let Some(track) = self.playlist.now_playing().cloned() {
+    /// Fills the queue with `tracks` and plays them from `start`.
+    fn play_tracks(&mut self, tracks: Vec<Track>, start: usize, from: Option<Saved>, ctx: &egui::Context) {
+        self.queue.replace(tracks, start);
+        self.playing_from = from;
+        if let Some(track) = self.queue.now_playing().cloned() {
             self.start_track(track, ctx);
         }
     }
 
+    /// Plays what the library is showing (the folder, or search results),
+    /// starting at `index`.
+    fn play_from_folder(&mut self, index: usize, ctx: &egui::Context) {
+        self.play_tracks(self.library.visible_tracks().to_vec(), index, None, ctx);
+    }
+
+    /// Plays the playlist being edited, starting at `index`.
+    fn play_playlist(&mut self, index: usize, ctx: &egui::Context) {
+        let from = self.playlist.opened().map(|o| o.saved.clone());
+        self.play_tracks(self.playlist.tracks().to_vec(), index, from, ctx);
+    }
+
     fn next(&mut self, auto: bool, ctx: &egui::Context) {
         let next = self
-            .playlist
+            .queue
             .advance(self.config.shuffle, self.config.repeat, auto)
             .cloned();
         match next {
-            Some(track) => self.start_track(track, ctx),
-            None => self.engine.stop(),
+            Some(track) => {
+                self.start_track(track, ctx);
+                self.started_auto = auto;
+            }
+            None => {
+                self.awaiting = None;
+                self.engine.stop();
+            }
         }
     }
 
@@ -241,23 +429,25 @@ impl UnAmpApp {
             self.engine.seek(Duration::ZERO);
             return;
         }
-        if let Some(track) = self.playlist.back().cloned() {
+        if let Some(track) = self.queue.back().cloned() {
             self.start_track(track, ctx);
         }
     }
 
-    /// Play button: resume, restart the current track, or start the
-    /// playlist (or, with no playlist yet, the open folder).
+    /// Play button: resume, restart the current track, or start the queue
+    /// (or, with nothing in it, the playlist or else the open folder).
     fn play(&mut self, ctx: &egui::Context) {
         match self.engine.state() {
             PlayState::Paused => self.engine.toggle_pause(),
             PlayState::Playing => self.engine.seek(Duration::ZERO),
             PlayState::Loading => {}
             PlayState::Stopped => {
-                if let Some(track) = self.playlist.now_playing().cloned() {
+                if let Some(track) = self.queue.now_playing().cloned() {
                     self.start_track(track, ctx);
-                } else if !self.playlist.tracks().is_empty() || !self.playlist.queue().is_empty() {
+                } else if !self.queue.tracks().is_empty() {
                     self.next(false, ctx);
+                } else if !self.playlist.tracks().is_empty() {
+                    self.play_playlist(0, ctx);
                 } else if !self.library.tracks.is_empty() {
                     self.play_from_folder(0, ctx);
                 }
@@ -272,7 +462,10 @@ impl UnAmpApp {
             Command::Previous => self.previous(ctx),
             Command::Play => self.play(ctx),
             Command::TogglePause => self.engine.toggle_pause(),
-            Command::Stop => self.engine.stop(),
+            Command::Stop => {
+                self.awaiting = None;
+                self.engine.stop();
+            }
             Command::Next => self.next(false, ctx),
             Command::SeekTo(pos) => self.engine.seek(pos),
             Command::SeekBy(secs) => {
@@ -327,6 +520,21 @@ impl UnAmpApp {
                 *open = !*open;
             }
             Command::Playlist(action) => self.apply_playlist_action(action, ctx),
+            Command::Queue(action) => self.apply_queue_action(action, ctx),
+            Command::OpenPlaylist(saved) => self.playlists.open(saved, false),
+            Command::PlayPlaylist(saved) => self.playlists.open(saved, true),
+            Command::SaveOpenPlaylist => match self.playlist.opened() {
+                _ if self.playlist.tracks().is_empty() => {}
+                Some(opened) => self.save_playlist(opened.saved.clone(), true),
+                None => self.playlists.ask_name(None),
+            },
+            Command::SavePlaylistAs => {
+                self.playlists.ask_name(self.playlist.opened().map(|o| &o.saved));
+            }
+            Command::SavePlaylist { saved, replace } => self.save_playlist(saved, replace),
+            Command::RenamePlaylist { saved, name } => self.playlists.rename(saved, name),
+            Command::DeletePlaylist(saved) => self.playlists.delete(saved),
+            Command::UseAsLibrary(dir) => self.playlists.mark_library(dir),
             Command::Minimize => patina::frame::minimise_window(ctx),
             Command::Raise => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -359,6 +567,9 @@ impl UnAmpApp {
             self.config.show_library = true;
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_BOX)));
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.apply(Command::SaveOpenPlaylist, ctx);
+        }
         if ctx.memory(|m| m.focused().is_some()) {
             return;
         }
@@ -388,10 +599,11 @@ impl UnAmpApp {
             Some(info) => info.display_title(path),
             None => metadata::file_stem(path),
         };
-        // Queued tracks aren't at a playlist position, so they get no number.
+        // Its place in the queue, unless that's been cleared or refilled.
         let number = self
-            .playlist
-            .playing_index()
+            .queue
+            .current()
+            .filter(|_| self.queue.now_playing().is_some_and(|t| t.path == path))
             .map(|i| format!("{}. ", i + 1))
             .unwrap_or_default();
         let length = self
@@ -707,6 +919,9 @@ impl UnAmpApp {
     }
 
     fn show_library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let opened = self.playlist.opened().map(|o| o.saved.clone());
+        let folder = self.library.open_folder().map(Path::to_path_buf);
+        let mut command = None;
         egui::Panel::left("library_sidebar")
             .resizable(true)
             .default_size(SIDEBAR_WIDTH)
@@ -718,8 +933,16 @@ impl UnAmpApp {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| self.library.show_sidebar(ui));
+                    .show(ui, |ui| {
+                        let playlists = &mut self.playlists;
+                        self.library.show_sidebar(ui, |ui| {
+                            command = playlists.show_sidebar(ui, opened.as_ref(), folder.as_deref());
+                        });
+                    });
             });
+        if let Some(command) = command {
+            self.apply(command, ctx);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 8,
@@ -799,8 +1022,8 @@ impl UnAmpApp {
                 ui.add_enabled_ui(has_tracks, |ui| {
                     ui.menu_button(format!("\u{2795} Add {what} \u{23F7}"), |ui| {
                         if ui.button("to queue").clicked() {
-                            self.playlist
-                                .add_to_queue(self.library.visible_tracks().iter().cloned());
+                            self.queue
+                                .append(self.library.visible_tracks().iter().cloned());
                         }
                         if ui.button("to playlist").clicked() {
                             self.playlist
@@ -875,12 +1098,12 @@ impl UnAmpApp {
             Some(TrackAction::Play(index)) => self.play_from_folder(index, ctx),
             Some(TrackAction::PlayNext(index)) => {
                 if let Some(t) = track(index) {
-                    self.playlist.play_next(t);
+                    self.queue.play_next(t);
                 }
             }
             Some(TrackAction::AddToQueue(index)) => {
                 if let Some(t) = track(index) {
-                    self.playlist.add_to_queue([t]);
+                    self.queue.append([t]);
                 }
             }
             Some(TrackAction::AddToPlaylist(index)) => {
@@ -890,245 +1113,227 @@ impl UnAmpApp {
             }
             Some(TrackAction::PlayAlbum(range)) => {
                 let album = self.library.tracks.get(range).unwrap_or_default().to_vec();
-                self.playlist.replace(album, 0);
-                if let Some(track) = self.playlist.now_playing().cloned() {
-                    self.start_track(track, ctx);
-                }
+                self.play_tracks(album, 0, None, ctx);
             }
             Some(TrackAction::QueueAlbum(range)) => {
                 let album = self.library.tracks.get(range).unwrap_or_default().to_vec();
-                self.playlist.add_to_queue(album);
+                self.queue.append(album);
             }
             Some(TrackAction::AddAlbumToPlaylist(range)) => {
                 let album = self.library.tracks.get(range).unwrap_or_default().to_vec();
                 self.playlist.append(album);
             }
+            Some(TrackAction::UseAsLibrary(dir)) => self.apply(Command::UseAsLibrary(dir), ctx),
             None => {}
+        }
+    }
+
+    /// The Playlist window: what's playing on one tab, and the playlist
+    /// being put together on the other.
+    fn show_lists(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            let count = |n: usize| if n == 0 { String::new() } else { format!(" ({n})") };
+            // Dragging tracks over a tab opens it, to drop them there.
+            let dragging = egui::DragAndDrop::has_payload_of_type::<library::Dragged>(ctx);
+            for (tab, label, hint) in [
+                (ListTab::Queue, format!("Queue{}", count(self.queue.tracks().len())), "What's playing, and what's next"),
+                (
+                    ListTab::Playlist,
+                    format!("Playlist{}", count(self.playlist.tracks().len())),
+                    "The playlist you're putting together. Playing something else doesn't change it",
+                ),
+            ] {
+                let resp = ui.selectable_label(self.config.list_tab == tab, label).on_hover_text(hint);
+                if resp.clicked() || (dragging && ui.rect_contains_pointer(resp.rect)) {
+                    self.config.list_tab = tab;
+                }
+            }
+            if self.config.list_tab == ListTab::Queue {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let any = !self.queue.tracks().is_empty();
+                    if ui.add_enabled(any, egui::Button::new("Clear")).clicked() {
+                        self.queue.clear();
+                    }
+                    if ui
+                        .add_enabled(any, egui::Button::new("Add to playlist"))
+                        .on_hover_text("Add the whole queue to the playlist you're putting together")
+                        .clicked()
+                    {
+                        self.playlist.append(self.queue.tracks().to_vec());
+                    }
+                    track_summary(ui, self.queue.tracks());
+                });
+            }
+        });
+        match self.config.list_tab {
+            ListTab::Queue => self.show_queue(ui, ctx),
+            ListTab::Playlist => self.show_playlist_view(ui, ctx),
+        }
+    }
+
+    fn show_queue(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.separator();
+        let queue = &self.queue;
+        let playing = self.engine.state() != PlayState::Stopped;
+        let mut chosen = None;
+        let action = track_list::show(
+            ui,
+            DragList::Queue,
+            queue.tracks(),
+            "Nothing queued. Double-click a track in the Media Library, or drag some here",
+            &mut self.reorder,
+            |i| with_queue_marker(queue.up_next_position(i), queue.tracks()[i].title()),
+            |i| playing && queue.current() == Some(i),
+            |ui, i| {
+                if ui.button(library::PLAY_NEXT).clicked() {
+                    chosen = Some(QueueAction::PlayNext(i));
+                }
+                if ui.button(library::ADD_TO_PLAYLIST).clicked() {
+                    chosen = Some(QueueAction::AddToPlaylist(i));
+                }
+            },
+        );
+        match action {
+            Some(track_list::Action::Play(i)) => chosen = Some(QueueAction::Play(i)),
+            Some(track_list::Action::Remove(i)) => chosen = Some(QueueAction::Remove(i)),
+            Some(track_list::Action::Move { from, to }) => chosen = Some(QueueAction::Move { from, to }),
+            Some(track_list::Action::Insert { at, tracks }) => self.queue.insert(at, tracks),
+            None => {}
+        }
+        if let Some(action) = chosen {
+            self.apply(Command::Queue(action), ctx);
         }
     }
 
     fn show_playlist_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if !self.playlist.queue().is_empty() {
-            self.show_up_next(ui, ctx);
-            ui.add_space(6.0);
-        }
-
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Playlist").strong());
+            let (name, file) = match self.playlist.opened() {
+                Some(o) if o.edited => (format!("{} *", o.saved.name), Some(&o.saved.file)),
+                Some(o) => (o.saved.name.clone(), Some(&o.saved.file)),
+                None => ("New playlist".to_string(), None),
+            };
+            // Its own width at most, leaving room for the buttons.
+            let room = (ui.available_width() - 390.0).max(60.0);
+            let label = egui::Label::new(egui::RichText::new(name).strong()).truncate();
+            let height = ui.spacing().interact_size.y;
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            let label = ui.allocate_ui_with_layout(egui::vec2(room, height), layout, |ui| {
+                ui.set_max_width(room);
+                ui.add(label)
+            });
+            if let Some(file) = file {
+                label.inner.on_hover_text(file.display().to_string());
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let any = !self.playlist.tracks().is_empty();
                 if ui
-                    .add_enabled(
-                        !self.playlist.tracks().is_empty(),
-                        egui::Button::new("Clear"),
-                    )
+                    .add_enabled(any || self.playlist.opened().is_some(), egui::Button::new("New"))
+                    .on_hover_text("Start a new, empty playlist")
                     .clicked()
                 {
                     self.playlist.clear();
                 }
-                let total: Duration = self
-                    .playlist
-                    .tracks()
-                    .iter()
-                    .filter_map(|t| t.duration())
-                    .sum();
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} tracks, {}",
-                        self.playlist.tracks().len(),
-                        metadata::format_duration(total)
-                    ))
-                    .weak(),
-                );
+                if ui.add_enabled(any, egui::Button::new("Save as\u{2026}")).clicked() {
+                    self.apply(Command::SavePlaylistAs, ctx);
+                }
+                let unsaved = self.playlist.opened().is_none_or(|o| o.edited);
+                if ui
+                    .add_enabled(any && unsaved, egui::Button::new("Save"))
+                    .on_hover_text("Save this playlist (Ctrl+S)")
+                    .clicked()
+                {
+                    self.apply(Command::SaveOpenPlaylist, ctx);
+                }
+                if ui
+                    .add_enabled(any, egui::Button::new("\u{25B6} Play"))
+                    .on_hover_text("Fill the queue with this playlist")
+                    .clicked()
+                {
+                    self.apply(Command::Playlist(PlaylistAction::Play(0)), ctx);
+                }
+                track_summary(ui, self.playlist.tracks());
             });
         });
         ui.separator();
 
-        if self.playlist.tracks().is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label("Playlist is empty — double-click a track in the Media Library");
-            });
-            return;
-        }
-
-        let mut action: Option<PlaylistAction> = None;
-        let playing_index = self.playlist.playing_index();
-        let playing = self.engine.state() != PlayState::Stopped;
-        let output = egui::ScrollArea::vertical()
-            .id_salt("playlist_rows")
-            .auto_shrink([false, false])
-            .show_rows(
-                ui,
-                library::ROW_HEIGHT,
-                self.playlist.tracks().len(),
-                |ui, range| {
-                    for index in range {
-                        let track = &self.playlist.tracks()[index];
-                        let title = with_queue_marker(
-                            self.playlist.queue_position(&track.path),
-                            track.title(),
-                        );
-                        let resp = library::track_row(
-                            ui,
-                            index,
-                            &title,
-                            track.duration(),
-                            playing && playing_index == Some(index),
-                            self.reorder.is_dragging(DragList::Playlist, index),
-                            egui::Sense::click_and_drag(),
-                        );
-                        self.reorder
-                            .row_response(ui, DragList::Playlist, index, &resp);
-                        if resp.double_clicked() {
-                            action = Some(PlaylistAction::Play(index));
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button("\u{25B6} Play").clicked() {
-                                action = Some(PlaylistAction::Play(index));
-                            }
-                            if ui.button(library::PLAY_NEXT).clicked() {
-                                action = Some(PlaylistAction::PlayNext(index));
-                            }
-                            if ui.button(library::ADD_TO_QUEUE).clicked() {
-                                action = Some(PlaylistAction::AddToQueue(index));
-                            }
-                            if ui.button("\u{2796} Remove").clicked() {
-                                action = Some(PlaylistAction::Remove(index));
-                            }
-                        });
-                    }
-                    if let Some(dir) = self.reorder.edge_scroll(
-                        ui,
-                        DragList::Playlist,
-                        ui.clip_rect(),
-                        library::ROW_HEIGHT,
-                    ) {
-                        ui.scroll_with_delta(egui::vec2(0.0, dir * 6.0));
-                    }
-                },
-            );
-        let line = ui.visuals().selection.bg_fill;
-        if let Some((from, to)) =
-            self.reorder
-                .finish(ui, DragList::Playlist, output.inner_rect, line)
-        {
-            action = Some(PlaylistAction::Move { from, to });
-        }
-        if let Some(action) = action {
-            self.apply_playlist_action(action, ctx);
-        }
-    }
-
-    /// The up-next queue, above the playlist while it has anything in it.
-    fn show_up_next(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Up next ({})", self.playlist.queue().len())).strong(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Clear queue").clicked() {
-                    self.playlist.clear_queue();
+        let tracks = self.playlist.tracks();
+        let playing = self.engine.current().filter(|_| self.engine.state() != PlayState::Stopped);
+        let mut chosen = None;
+        let action = track_list::show(
+            ui,
+            DragList::Playlist,
+            tracks,
+            "Drag tracks or albums here from the Media Library",
+            &mut self.reorder,
+            |i| tracks[i].title(),
+            |i| playing == Some(tracks[i].path.as_path()),
+            |ui, i| {
+                if ui.button(library::PLAY_NEXT).clicked() {
+                    chosen = Some(PlaylistAction::PlayNext(i));
                 }
-            });
-        });
-        ui.separator();
-
-        enum QueueAction {
-            PlayNow(usize),
-            MoveToFront(usize),
-            Remove(usize),
-        }
-        let mut action = None;
-        let rows = self.playlist.queue().len();
-        let output = egui::ScrollArea::vertical()
-            .id_salt("up_next_rows")
-            .max_height(library::ROW_HEIGHT * 5.0)
-            .auto_shrink([false, true])
-            .show_rows(ui, library::ROW_HEIGHT, rows, |ui, range| {
-                for index in range {
-                    let track = &self.playlist.queue()[index];
-                    let dragging = self.reorder.is_dragging(DragList::Queue, index);
-                    let resp = library::track_row(
-                        ui,
-                        index,
-                        &track.title(),
-                        track.duration(),
-                        false,
-                        dragging,
-                        egui::Sense::click_and_drag(),
-                    );
-                    self.reorder.row_response(ui, DragList::Queue, index, &resp);
-                    if resp.double_clicked() {
-                        action = Some(QueueAction::PlayNow(index));
-                    }
-                    resp.context_menu(|ui| {
-                        if ui.button("\u{25B6} Play now").clicked() {
-                            action = Some(QueueAction::PlayNow(index));
-                        }
-                        if index > 0 && ui.button(library::PLAY_NEXT).clicked() {
-                            action = Some(QueueAction::MoveToFront(index));
-                        }
-                        if ui.button("\u{2796} Remove from queue").clicked() {
-                            action = Some(QueueAction::Remove(index));
-                        }
-                    });
+                if ui.button(library::ADD_TO_QUEUE).clicked() {
+                    chosen = Some(PlaylistAction::AddToQueue(i));
                 }
-                if let Some(dir) = self.reorder.edge_scroll(
-                    ui,
-                    DragList::Queue,
-                    ui.clip_rect(),
-                    library::ROW_HEIGHT,
-                ) {
-                    ui.scroll_with_delta(egui::vec2(0.0, dir * 6.0));
-                }
-            });
-        let line = ui.visuals().selection.bg_fill;
-        if let Some((from, to)) = self
-            .reorder
-            .finish(ui, DragList::Queue, output.inner_rect, line)
-        {
-            self.playlist.move_in_queue(from, to);
-        }
-
+            },
+        );
         match action {
-            Some(QueueAction::PlayNow(index)) => {
-                if let Some(track) = self.playlist.play_from_queue(index).cloned() {
-                    self.start_track(track, ctx);
-                }
-            }
-            Some(QueueAction::MoveToFront(index)) => self.playlist.move_to_front(index),
-            Some(QueueAction::Remove(index)) => self.playlist.remove_from_queue(index),
+            Some(track_list::Action::Play(i)) => chosen = Some(PlaylistAction::Play(i)),
+            Some(track_list::Action::Remove(i)) => chosen = Some(PlaylistAction::Remove(i)),
+            Some(track_list::Action::Move { from, to }) => chosen = Some(PlaylistAction::Move { from, to }),
+            Some(track_list::Action::Insert { at, tracks }) => self.playlist.insert(at, tracks),
             None => {}
         }
+        if let Some(action) = chosen {
+            self.apply(Command::Playlist(action), ctx);
+        }
     }
 
-    /// Playlist-entry actions shared by the egui and classic playlists.
-    fn apply_playlist_action(&mut self, action: PlaylistAction, ctx: &egui::Context) {
+    /// Queue actions, shared by the egui and classic queues.
+    fn apply_queue_action(&mut self, action: QueueAction, ctx: &egui::Context) {
         match action {
-            PlaylistAction::Play(index) => {
-                if let Some(track) = self.playlist.jump(index).cloned() {
+            QueueAction::Play(index) => {
+                if let Some(track) = self.queue.jump(index).cloned() {
                     self.start_track(track, ctx);
                 }
             }
-            PlaylistAction::PlayNext(index) => {
-                if let Some(track) = self.playlist.tracks().get(index).cloned() {
-                    self.playlist.play_next(track);
-                }
+            QueueAction::PlayNext(index) => self.queue.move_to_next(index),
+            QueueAction::AddToPlaylist(index) => {
+                self.playlist.append(self.queue.tracks().get(index).cloned());
             }
-            PlaylistAction::AddToQueue(index) => {
-                if let Some(track) = self.playlist.tracks().get(index).cloned() {
-                    self.playlist.add_to_queue([track]);
-                }
-            }
-            PlaylistAction::Move { from, to } => self.playlist.move_track(from, to),
-            PlaylistAction::Remove(index) => {
-                let was_playing = self.playlist.playing_index() == Some(index);
-                self.playlist.remove(index);
+            QueueAction::Move { from, to } => self.queue.move_track(from, to),
+            QueueAction::Remove(index) => {
+                let was_playing = self.queue.current() == Some(index);
+                self.queue.remove(index);
                 if was_playing {
+                    self.awaiting = None;
                     self.engine.stop();
                 }
             }
         }
     }
+
+    fn apply_playlist_action(&mut self, action: PlaylistAction, ctx: &egui::Context) {
+        match action {
+            PlaylistAction::Play(index) => self.play_playlist(index, ctx),
+            PlaylistAction::PlayNext(index) => {
+                if let Some(track) = self.playlist.tracks().get(index).cloned() {
+                    self.queue.play_next(track);
+                }
+            }
+            PlaylistAction::AddToQueue(index) => {
+                self.queue.append(self.playlist.tracks().get(index).cloned());
+            }
+            PlaylistAction::Move { from, to } => self.playlist.move_track(from, to),
+            PlaylistAction::Remove(index) => self.playlist.remove(index),
+        }
+    }
+}
+
+/// "12 tracks, 48:10", beside a list's buttons.
+fn track_summary(ui: &mut egui::Ui, tracks: &[Track]) {
+    let total: Duration = tracks.iter().filter_map(|t| t.duration()).sum();
+    let text = format!("{} tracks, {}", tracks.len(), metadata::format_duration(total));
+    ui.label(egui::RichText::new(text).weak());
 }
 
 impl UnAmpApp {
@@ -1141,12 +1346,9 @@ impl UnAmpApp {
             .as_ref()
             .filter(|_| self.engine.current().is_some());
         let (bars, peaks) = self.visualizer.levels();
-        let queued: Vec<Option<usize>> = self
-            .playlist
-            .tracks()
-            .iter()
-            .map(|t| self.playlist.queue_position(&t.path))
-            .collect();
+        let queue = self.queue.tracks();
+        let queued: Vec<Option<usize>> =
+            (0..queue.len()).map(|i| self.queue.up_next_position(i)).collect();
         let view = classic::View {
             status: self.status(),
             title: &title,
@@ -1160,12 +1362,10 @@ impl UnAmpApp {
             eq_profile: self.config.eq_profile.as_deref(),
             bars,
             peaks,
-            tracks: self.playlist.tracks(),
-            current: self.playlist.playing_index(),
+            tracks: queue,
+            current: self.queue.current(),
             queued: &queued,
-            total: self
-                .playlist
-                .tracks()
+            total: queue
                 .iter()
                 .filter_map(|t| t.duration())
                 .sum(),
@@ -1324,14 +1524,20 @@ impl UnAmpApp {
     /// save. A failure is reported and retried on the next change, not
     /// every frame.
     fn save_session(&mut self) {
-        if self.playlist.revision() == self.saved_revision {
+        let revision = (self.queue.revision(), self.playlist.revision());
+        if revision == self.saved_revision {
             return;
         }
-        self.saved_revision = self.playlist.revision();
+        self.saved_revision = revision;
         let Some(dir) = session::dir() else {
             return;
         };
-        self.session_error = session::save(&dir, &self.playlist.session())
+        let session = session::Session {
+            queue: self.queue.saved(),
+            playlist: self.playlist.tracks().to_vec(),
+            opened: self.playlist.opened().cloned(),
+        };
+        self.session_error = session::save(&dir, &session)
             .err()
             .map(|e| format!("Couldn't save playlist: {e}"));
     }
@@ -1358,7 +1564,7 @@ impl UnAmpApp {
             .current()
             .filter(|_| state != PlayState::Stopped);
         let info = self.now_info.as_ref();
-        let has_lists = !self.playlist.tracks().is_empty() || !self.playlist.queue().is_empty();
+        let has_queue = !self.queue.tracks().is_empty();
         let playback = match state {
             PlayState::Playing => mpris::Status::Playing,
             PlayState::Paused => mpris::Status::Paused,
@@ -1388,9 +1594,12 @@ impl UnAmpApp {
             volume: status.volume as f64,
             shuffle: status.shuffle,
             repeat: status.repeat,
-            can_go_next: has_lists,
+            can_go_next: has_queue,
             can_go_previous: current.is_some(),
-            can_play: current.is_some() || has_lists || !self.library.visible_tracks().is_empty(),
+            can_play: current.is_some()
+                || has_queue
+                || !self.playlist.tracks().is_empty()
+                || !self.library.visible_tracks().is_empty(),
             can_seek: current.is_some() && status.duration.is_some(),
         };
         (mpris_state, status.position.as_micros() as i64)
@@ -1568,6 +1777,20 @@ impl UnAmpApp {
             };
             self.show_classic(ctx, &mut skin, place);
             self.classic = Some(skin);
+            // Winamp's list is what's playing, so the playlist being put
+            // together gets a window of its own, floating even when tiled.
+            let mut open = self.config.list_tab == ListTab::Playlist;
+            let window = egui::Window::new("Playlist Editor")
+                .open(&mut open)
+                .resizable(true)
+                .default_pos([left + column + 60.0, top + 240.0])
+                .default_size([STACK_WIDTH, 320.0])
+                .min_size([460.0, 160.0])
+                .constrain_to(desktop);
+            self.show_window(ctx, "playlist_editor", window, true, |app, ui| app.show_playlist_view(ui, ctx));
+            if !open {
+                self.config.list_tab = ListTab::Queue;
+            }
         } else {
             let mut y = area.top();
             let mut open = self.config.show_player;
@@ -1619,7 +1842,7 @@ impl UnAmpApp {
                     .constrain_to(desktop),
             };
             self.show_window(ctx, "playlist_window", window, true, |app, ui| {
-                app.show_playlist_view(ui, ctx)
+                app.show_lists(ui, ctx)
             });
             self.config.show_playlist = open;
         }
@@ -1966,6 +2189,11 @@ impl eframe::App for UnAmpApp {
         if self.engine.take_finished() {
             self.next(true, ctx);
         }
+        if let Some(path) = self.engine.take_not_found() {
+            self.track_not_found(path, ctx);
+        }
+        self.poll_finder(ctx);
+        self.poll_playlists(ctx);
         for command in self.mpris.commands() {
             self.apply_mpris(command, ctx);
         }
@@ -2025,6 +2253,15 @@ impl eframe::App for UnAmpApp {
                 // (Patina's ADR-0006).
                 let left = |ui: &mut egui::Ui| {
                     ui.menu_button("File", |ui| {
+                        let any = !self.playlist.tracks().is_empty();
+                        let save = egui::Button::new("Save playlist").shortcut_text("Ctrl+S");
+                        if ui.add_enabled(any, save).clicked() {
+                            self.apply(Command::SaveOpenPlaylist, ctx);
+                        }
+                        if ui.add_enabled(any, egui::Button::new("Save playlist as\u{2026}")).clicked() {
+                            self.apply(Command::SavePlaylistAs, ctx);
+                        }
+                        ui.separator();
                         if ui.add(egui::Button::new("Quit").shortcut_text("Ctrl+Q")).clicked() {
                             ui.close();
                             self.apply(Command::Quit, ctx);
@@ -2052,6 +2289,12 @@ impl eframe::App for UnAmpApp {
                             let mut open = *self.window_open(window);
                             if ui.checkbox(&mut open, label).clicked() {
                                 self.apply(Command::ToggleWindow(window), ctx);
+                            }
+                        }
+                        if self.classic.is_some() {
+                            let mut open = self.config.list_tab == ListTab::Playlist;
+                            if ui.checkbox(&mut open, "Playlist Editor").clicked() {
+                                self.config.list_tab = if open { ListTab::Playlist } else { ListTab::Queue };
                             }
                         }
                         ui.separator();
@@ -2115,21 +2358,19 @@ impl eframe::App for UnAmpApp {
                         .engine
                         .error
                         .as_ref()
+                        .or(self.playlists.error.as_ref())
                         .or(self.session_error.as_ref())
                         .or(self.eq_profiles_error.as_ref())
                         .or(self.library.network_error.as_ref());
-                    if error.is_some() || self.engine.state() == PlayState::Loading {
+                    let looking = self.finder.is_walking();
+                    if error.is_some() || looking || self.engine.state() == PlayState::Loading {
                         ui.separator();
                     }
-                    if let Some(err) = self
-                        .engine
-                        .error
-                        .as_ref()
-                        .or(self.session_error.as_ref())
-                        .or(self.eq_profiles_error.as_ref())
-                        .or(self.library.network_error.as_ref())
-                    {
+                    if let Some(err) = error {
                         ui.colored_label(ui.visuals().error_fg_color, err);
+                    } else if looking {
+                        ui.spinner();
+                        ui.label("Looking for moved tracks\u{2026}");
                     } else if self.engine.state() == PlayState::Loading {
                         ui.spinner();
                         ui.label("Opening…");
@@ -2171,7 +2412,12 @@ impl eframe::App for UnAmpApp {
         if custom_frame {
             frame::edges(ctx, radius, self.palette.frame.border);
         }
+        track_list::show_dragged(ctx);
         self.library.show_dialogs(ctx);
+        let opened = self.playlist.opened().map(|o| &o.saved);
+        if let Some(command) = self.playlists.show_dialog(ctx, self.playlist.tracks(), opened) {
+            self.apply(command, ctx);
+        }
     }
 
     /// Transparent behind UnAmp's own frame, so its rounded corners show the
@@ -2188,6 +2434,8 @@ impl eframe::App for UnAmpApp {
         if self.screenshot.is_some() {
             return;
         }
+        self.playlists.flush();
+        self.poll_playlists(&egui::Context::default());
         self.save_session();
         self.config.browse_path = Some(self.library.current_dir.clone());
         self.config.save();

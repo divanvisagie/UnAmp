@@ -131,7 +131,7 @@ screenshot: ## Regenerate docs/screenshot.png from a temporary library of fake s
 	trap 'rm -rf "$$tmp"' EXIT; \
 	echo "Generating fake library in $$tmp"; \
 	target/release/examples/fake_library "$$tmp"; \
-	HOME="$$tmp/home" XDG_CONFIG_HOME="$$tmp/config" XDG_DATA_HOME="$$tmp/data" XDG_CACHE_HOME="$$tmp/cache" \
+	HOME="$$tmp/home" XDG_CONFIG_HOME="$$tmp/config" XDG_DATA_HOME="$$tmp/data" XDG_STATE_HOME="$$tmp/state" XDG_CACHE_HOME="$$tmp/cache" \
 		UNAMP_SCREENSHOT="$$tmp/shot.png" timeout 60 target/release/$(APP_NAME); \
 	test -s "$$tmp/shot.png" || { echo "no screenshot was taken"; exit 1; }; \
 	mv "$$tmp/shot.png" "$(SCREENSHOT)"

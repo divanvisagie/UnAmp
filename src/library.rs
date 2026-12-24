@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use crate::locations::{self, Location};
 use crate::metadata::{self, TrackInfo};
 use crate::network::{self, Network};
+use crate::playlists::LIBRARY_HINT;
 use crate::search::Search;
 use patina::tree::FolderTree;
 
@@ -23,6 +24,8 @@ pub struct Track {
     pub name: String,
     /// `None` until the tag reader gets to it.
     pub info: Option<TrackInfo>,
+    /// Looked for and not found (see `finder`).
+    pub missing: bool,
 }
 
 impl Track {
@@ -32,7 +35,15 @@ impl Track {
             path,
             name,
             info: None,
+            missing: false,
         }
+    }
+
+    /// The same track in a file that has moved.
+    pub fn move_to(&mut self, path: PathBuf) {
+        self.name = metadata::file_stem(&path);
+        self.path = path;
+        self.missing = false;
     }
 
     pub fn title(&self) -> String {
@@ -47,22 +58,41 @@ impl Track {
     }
 }
 
+/// Tracks being dragged out of the Media Library, as egui's drag payload.
+pub struct Dragged(pub Vec<Track>);
+
+/// Gives fresh tags to every copy of the file at `path`, which is therefore
+/// there. Returns whether that told us anything new.
+pub fn set_info(tracks: &mut [Track], path: &Path, info: &TrackInfo) -> bool {
+    let mut changed = false;
+    for track in tracks.iter_mut().filter(|t| t.path == path) {
+        track.missing = false;
+        if track.info.as_ref() != Some(info) {
+            track.info = Some(info.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// What the user did in a track list.
 pub enum TrackAction {
     /// Play this folder from the given track.
     Play(usize),
-    /// Put the track at the front of the up-next queue.
+    /// Put the track right after the one that's playing.
     PlayNext(usize),
-    /// Put the track at the back of the up-next queue.
+    /// Put the track at the end of the queue.
     AddToQueue(usize),
     /// Append the track to the playlist.
     AddToPlaylist(usize),
     /// Play just these tracks (an album section).
     PlayAlbum(Range<usize>),
-    /// Put these tracks at the back of the up-next queue.
+    /// Put these tracks at the end of the queue.
     QueueAlbum(Range<usize>),
     /// Append these tracks to the playlist.
     AddAlbumToPlaylist(Range<usize>),
+    /// Mark this folder as a library, for playlists to be kept in.
+    UseAsLibrary(PathBuf),
 }
 
 /// A subfolder of the current folder whose tracks are listed under a
@@ -78,6 +108,8 @@ pub struct Section {
 /// Labels shared by every track context menu, so they read the same everywhere.
 pub const PLAY_NEXT: &str = "\u{23ED} Play next";
 pub const ADD_TO_QUEUE: &str = "\u{2795} Add to queue";
+pub const ADD_TO_PLAYLIST: &str = "\u{1F3B6} Add to playlist";
+const USE_AS_LIBRARY: &str = "\u{1F4DA} Use as library";
 
 enum ScanMsg {
     /// A subfolder's audio files, appended after what's already listed.
@@ -130,6 +162,9 @@ pub struct Library {
     asking: Vec<Asking>,
     /// Why the last connection or unmount failed, shown in the status bar.
     pub network_error: Option<String>,
+    /// The sidebar's locations or the open folder may have changed, and
+    /// with them where to look for playlists; taken by the app.
+    pub places_changed: bool,
 }
 
 /// The network's servers, or a server's shares.
@@ -185,6 +220,7 @@ impl Library {
             connecting: None,
             asking: Vec::new(),
             network_error: None,
+            places_changed: true,
         };
         lib.scan_locations();
         let (root, label) = lib.location_for(&lib.current_dir);
@@ -212,6 +248,18 @@ impl Library {
             out.push((mount.path.clone(), mount.name.clone()));
         }
         out
+    }
+
+    /// Folders that may be library roots: the sidebar's locations, and the
+    /// open folder and those above it.
+    pub fn library_candidates(&self) -> impl Iterator<Item = PathBuf> {
+        let locations = self.locations().into_iter().map(|(path, _)| path);
+        locations.chain(self.current_dir.ancestors().map(Path::to_path_buf))
+    }
+
+    /// The open folder, unless the network is shown in its place.
+    pub fn open_folder(&self) -> Option<&Path> {
+        self.network_view.is_none().then_some(self.current_dir.as_path())
     }
 
     /// The most specific sidebar location containing `path`, for rooting
@@ -407,6 +455,7 @@ impl Library {
                 // Screenshots for the docs shouldn't show the user's shares.
                 if crate::screenshot::requested().is_none() {
                     self.network_mounts = mounts;
+                    self.places_changed = true;
                 }
                 if let Some(server) = gone {
                     self.open_uri(&server);
@@ -453,6 +502,7 @@ impl Library {
             self.tree.refresh(&self.current_dir);
             self.tree.reveal(&self.current_dir);
             self.scan(ctx);
+            self.places_changed = true;
         }
         self.tree.poll();
         let now = ctx.input(|i| i.time);
@@ -476,8 +526,9 @@ impl Library {
         }
     }
 
-    /// Renders the left-hand sidebar: locations, path bar, subfolders.
-    pub fn show_sidebar(&mut self, ui: &mut egui::Ui) {
+    /// Renders the left-hand sidebar: locations, the saved playlists (drawn
+    /// by `playlists`), path bar, subfolders.
+    pub fn show_sidebar(&mut self, ui: &mut egui::Ui, playlists: impl FnOnce(&mut egui::Ui)) {
         // Long folder or share names are cut short with "…" (the full path
         // is on hover) instead of widening the window over its neighbours.
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
@@ -583,6 +634,9 @@ impl Library {
         if browsable || !self.network_locations.is_empty() {
             ui.add_space(8.0);
         }
+
+        playlists(ui);
+        ui.add_space(8.0);
 
         ui.separator();
         ui.add_space(4.0);
@@ -896,6 +950,9 @@ impl Library {
                                 if ui.button("\u{1F4C2} Open").clicked() {
                                     open_folder = Some(path.clone());
                                 }
+                                if ui.button(USE_AS_LIBRARY).on_hover_text(LIBRARY_HINT).clicked() {
+                                    action = Some(TrackAction::UseAsLibrary(path.clone()));
+                                }
                             });
                             continue;
                         }
@@ -903,7 +960,10 @@ impl Library {
                             let section = &sections[s];
                             let tracks = &list[section.tracks.clone()];
                             let resp = section_header(ui, &section.name, tracks)
-                                .on_hover_text("Double-click to play this album");
+                                .on_hover_text("Double-click to play this album, or drag it into a playlist");
+                            if resp.drag_started() {
+                                resp.dnd_set_drag_payload(Dragged(tracks.to_vec()));
+                            }
                             if resp.double_clicked() {
                                 action = Some(TrackAction::PlayAlbum(section.tracks.clone()));
                             }
@@ -914,7 +974,7 @@ impl Library {
                                 if ui.button(ADD_TO_QUEUE).clicked() {
                                     action = Some(TrackAction::QueueAlbum(section.tracks.clone()));
                                 }
-                                if ui.button("\u{1F3B6} Add to playlist").clicked() {
+                                if ui.button(ADD_TO_PLAYLIST).clicked() {
                                     action =
                                         Some(TrackAction::AddAlbumToPlaylist(section.tracks.clone()));
                                 }
@@ -941,8 +1001,11 @@ impl Library {
                         track.duration(),
                         playing == Some(track.path.as_path()),
                         *selected == Some(index),
-                        egui::Sense::click(),
+                        egui::Sense::click_and_drag(),
                     );
+                    if resp.drag_started() {
+                        resp.dnd_set_drag_payload(Dragged(vec![track.clone()]));
+                    }
                     if resp.double_clicked() {
                         action = Some(TrackAction::Play(index));
                     } else if resp.clicked() {
@@ -961,7 +1024,7 @@ impl Library {
                         if ui.button(ADD_TO_QUEUE).clicked() {
                             action = Some(TrackAction::AddToQueue(index));
                         }
-                        if ui.button("\u{1F3B6} Add to playlist").clicked() {
+                        if ui.button(ADD_TO_PLAYLIST).clicked() {
                             action = Some(TrackAction::AddToPlaylist(index));
                         }
                     });
@@ -1028,7 +1091,7 @@ fn audio_files(dir: &Path) -> Vec<PathBuf> {
 /// the track count and total length on the right.
 fn section_header(ui: &mut egui::Ui, name: &str, tracks: &[Track]) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::click_and_drag());
     let visuals = ui.visuals();
     let painter = ui.painter_at(rect);
     if resp.hovered() {
@@ -1136,6 +1199,47 @@ pub fn track_row(
     is_selected: bool,
     sense: egui::Sense,
 ) -> egui::Response {
+    let duration = duration.map(metadata::format_duration).unwrap_or_default();
+    paint_row(ui, index, title, &duration, 0.0, is_playing, is_selected, sense)
+}
+
+/// A track that wasn't found, greyed out. Returns its response, and whether
+/// its Remove button was clicked.
+pub fn missing_row(ui: &mut egui::Ui, index: usize, title: &str, is_selected: bool) -> (egui::Response, bool) {
+    const REMOVE_WIDTH: f32 = 64.0;
+    let resp = ui
+        .scope(|ui| {
+            let weak = ui.visuals().weak_text_color();
+            ui.visuals_mut().override_text_color = Some(weak);
+            let sense = egui::Sense::click_and_drag();
+            paint_row(ui, index, title, "Not found", REMOVE_WIDTH, false, is_selected, sense)
+        })
+        .inner;
+    let button = egui::Rect::from_min_max(
+        egui::pos2(resp.rect.right() - REMOVE_WIDTH, resp.rect.top() + 1.0),
+        egui::pos2(resp.rect.right() - 4.0, resp.rect.bottom() - 1.0),
+    );
+    // A child, so the row's own place in the list isn't disturbed.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(button).id_salt(("remove", index)));
+    child.spacing_mut().button_padding = egui::vec2(2.0, 0.0);
+    child.spacing_mut().interact_size.y = button.height();
+    let text = egui::RichText::new("Remove").small();
+    let remove = child.add_sized(button.size(), egui::Button::new(text).small()).clicked();
+    (resp, remove)
+}
+
+/// A row with `end` at its right, clear of the last `reserved` points.
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    title: &str,
+    end: &str,
+    reserved: f32,
+    is_playing: bool,
+    is_selected: bool,
+    sense: egui::Sense,
+) -> egui::Response {
     let width = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), sense);
     let visuals = ui.visuals();
@@ -1175,18 +1279,18 @@ pub fn track_row(
         mono.clone(),
         text_color,
     );
-    let duration_text = duration.map(metadata::format_duration).unwrap_or_default();
+    let right = rect.right() - reserved;
     painter.text(
-        egui::pos2(rect.right() - 8.0, y),
+        egui::pos2(right - 8.0, y),
         egui::Align2::RIGHT_CENTER,
-        duration_text,
+        end,
         mono,
         text_color,
     );
     // Title, clipped before the duration column.
     let title_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 54.0, rect.top()),
-        egui::pos2(rect.right() - 70.0, rect.bottom()),
+        egui::pos2(right - 62.0 - 8.0, rect.bottom()),
     );
     ui.painter_at(title_rect).text(
         egui::pos2(title_rect.left(), y),

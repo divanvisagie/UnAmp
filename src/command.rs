@@ -3,10 +3,12 @@
 //! shortcuts and MPRIS — expresses its input as these, and the app applies
 //! them in one place, so behaviour can't drift between them (see ADR-0018).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config::Repeat;
 use crate::eq::EqSnapshot;
+use crate::playlist_file::Saved;
 
 /// The app's windows that commands can open, close or toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,15 +52,42 @@ pub enum Command {
     OpenWindow(Window),
     CloseWindow(Window),
     ToggleWindow(Window),
+    Queue(QueueAction),
     Playlist(PlaylistAction),
+    /// Replace the playlist being edited with a saved one.
+    OpenPlaylist(Saved),
+    /// Play a saved playlist, leaving the one being edited alone.
+    PlayPlaylist(Saved),
+    /// Save to the open playlist, or ask for a name if there isn't one.
+    SaveOpenPlaylist,
+    /// Ask for a name to save the playlist under.
+    SavePlaylistAs,
+    /// Fails if there's one there already, unless `replace`.
+    SavePlaylist { saved: Saved, replace: bool },
+    RenamePlaylist { saved: Saved, name: String },
+    DeletePlaylist(Saved),
+    /// Mark a folder as a library, for playlists to be kept in.
+    UseAsLibrary(PathBuf),
     Minimize,
     Raise,
     Quit,
 }
 
-/// What can be done to a playlist entry, from any playlist view.
+/// What can be done to a track in the queue, from any view of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QueueAction {
+    Play(usize),
+    PlayNext(usize),
+    AddToPlaylist(usize),
+    Remove(usize),
+    /// Move track `from` so it ends up at index `to`.
+    Move { from: usize, to: usize },
+}
+
+/// What can be done to a track in the playlist being edited.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlaylistAction {
+    /// Fill the queue with the playlist and play it from here.
     Play(usize),
     PlayNext(usize),
     AddToQueue(usize),
@@ -67,7 +96,7 @@ pub enum PlaylistAction {
     Move { from: usize, to: usize },
 }
 
-/// A playlist entry's title with its Winamp-style up-next position, e.g.
+/// A queued track's title with its Winamp-style up-next position, e.g.
 /// `[2] Daft Punk - Da Funk`.
 pub fn with_queue_marker(position: Option<usize>, title: String) -> String {
     match position {

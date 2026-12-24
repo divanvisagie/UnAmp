@@ -23,6 +23,17 @@ impl Repeat {
     }
 }
 
+/// Which list the Playlist window shows (see ADR-0036).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListTab {
+    /// What's playing.
+    #[default]
+    Queue,
+    /// The playlist being put together.
+    Playlist,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(default)]
 /// Persisted UI/application settings for UnAmp.
@@ -30,6 +41,9 @@ pub struct AppConfig {
     pub window_width: Option<f32>,
     pub window_height: Option<f32>,
     pub browse_path: Option<PathBuf>,
+    /// Library roots seen on this machine, to look in again even when they
+    /// aren't sidebar locations (see ADR-0027).
+    pub libraries: Vec<PathBuf>,
     pub volume: f32,
     /// Silenced without losing `volume`; unmuting restores it.
     pub muted: bool,
@@ -49,6 +63,9 @@ pub struct AppConfig {
     pub show_player: bool,
     pub show_equalizer: bool,
     pub show_playlist: bool,
+    /// With a classic skin, whose own window is the queue, the playlist has
+    /// a window of its own that's open while this is `Playlist`.
+    pub list_tab: ListTab,
     pub show_library: bool,
     /// The Waveform window; off unless turned on from the Windows menu.
     pub show_waveform: bool,
@@ -70,6 +87,7 @@ impl Default for AppConfig {
             window_width: None,
             window_height: None,
             browse_path: None,
+            libraries: Vec::new(),
             volume: 0.8,
             muted: false,
             shuffle: false,
@@ -83,6 +101,7 @@ impl Default for AppConfig {
             show_player: true,
             show_equalizer: true,
             show_playlist: true,
+            list_tab: ListTab::Queue,
             show_library: true,
             show_waveform: false,
             system_title_bar: false,

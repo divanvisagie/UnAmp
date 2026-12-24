@@ -51,8 +51,8 @@ mechanics of adding one.
 | [0009](0009-convert-winamp-wsz-colours.md) | Convert classic Winamp `.wsz` skins to TOML skins, colours only | Superseded by [ADR-0010](0010-classic-wsz-renderer.md) |
 | [0010](0010-classic-wsz-renderer.md) | Render classic `.wsz` skins pixel-for-pixel in fixed-size windows | Accepted |
 | [0011](0011-built-in-skins-compiled-in-copy-out.md) | Keep built-in skins compiled in, with a non-overwriting "copy to folder" for editing | Accepted |
-| [0012](0012-up-next-queue.md) | Add an "up next" queue that plays before the playlist continues | Proposed |
-| [0013](0013-save-session-as-m3u.md) | Save the playlist and queue as extended M3U files, after every change | Proposed |
+| [0012](0012-up-next-queue.md) | Add an "up next" queue that plays before the playlist continues | Superseded by [ADR-0036](0036-queue-plays-playlist-is-edited.md) |
+| [0013](0013-save-session-as-m3u.md) | Save the playlist and queue as extended M3U files, after every change | Accepted; format and location superseded by [ADR-0027](0027-saved-playlists-in-toml-with-library-roots.md) |
 | [0014](0014-lazy-folder-tree.md) | Show folders as a lazily loaded tree rooted at the current location | Proposed |
 | [0015](0015-search-by-walking.md) | Search the current location by walking its folders, without an index | Proposed |
 | [0016](0016-mpris-media-controls.md) | Expose playback over MPRIS with zbus, optional at runtime | Accepted |
@@ -66,7 +66,7 @@ mechanics of adding one.
 | [0024](0024-suite-theme-format.md) | A versioned theme format with shared sections and per-app sections | Proposed |
 | [0025](0025-release-from-a-tag-with-ci-packages.md) | Cut releases locally with one command, and build the .deb and .dmg on GitHub | Proposed |
 | [0026](0026-eq-profiles-in-eq-toml.md) | Keep user EQ profiles as named tables in one `eq.toml`, separate from `config.toml` | Proposed |
-| [0027](0027-saved-playlists-in-toml-with-library-roots.md) | Save playlists as TOML in a marked library root, finding moved tracks by path then tags | Proposed (would supersede the format and location in [ADR-0013](0013-save-session-as-m3u.md)) |
+| [0027](0027-saved-playlists-in-toml-with-library-roots.md) | Save playlists as TOML in a marked library root, finding moved tracks by path then tags | Accepted |
 | [0028](0028-landing-page-and-crates-io.md) | Publish a landing page from `docs/` and the crate to crates.io on every release | Proposed (release steps superseded by [ADR-0025](0025-release-from-a-tag-with-ci-packages.md)) |
 | [0029](0029-album-sections-in-folder-view.md) | List album subfolders as sections of the folder view, one level deep | Accepted |
 | [0030](0030-build-on-patina.md) | Build on Patina: its frame, appearance watcher, skins and folder tree | Accepted; skins folder superseded by [0031](0031-own-skins-folder-again.md) |
@@ -75,6 +75,7 @@ mechanics of adding one.
 | [0033](0033-converted-skins-are-checked-for-contrast.md) | Converted `.wsz` skins are checked for contrast, and old conversions redone once | Accepted |
 | [0034](0034-release-an-appimage.md) | Each release ships an AppImage beside the `.deb` and `.dmg` | Accepted; unversioned copy superseded by [0035](0035-releases-attach-only-versioned-files.md) |
 | [0035](0035-releases-attach-only-versioned-files.md) | Releases attach only versioned files | Accepted |
+| [0036](0036-queue-plays-playlist-is-edited.md) | Play from the queue only, and keep the playlist for editing | Accepted |
 
 ## Decision Relationship
 
@@ -125,6 +126,8 @@ flowchart TD
     M --> AA[0027: TOML playlists in library roots]
     O --> AA
     Z --> AA
+    L -->|superseded by| AI[0036: Queue plays, playlist is edited]
+    AA --> AI
     A --> AB[0028: Landing page, crates.io]
     AB --> Y
     C --> AD[0029: Album sections in folder view]
@@ -157,9 +160,9 @@ flowchart TD
   not-implemented list in [ADR-0010](0010-classic-wsz-renderer.md).
 - Built-in skins start changing often enough that stale user copies cause confusion — see
   [ADR-0011](0011-built-in-skins-compiled-in-copy-out.md).
-- The classic playlist needs to show the queue — see [ADR-0012](0012-up-next-queue.md).
-- Very large playlists make save-on-every-change noticeable, or users want named playlists
-  (load/save list) or resume-at-position — see [ADR-0013](0013-save-session-as-m3u.md).
+- People expect Add to queue to survive playing something else, or edits to a playing playlist to
+  reach the queue — see [ADR-0036](0036-queue-plays-playlist-is-edited.md).
+- Very large playlists make save-on-every-change noticeable, or users want resume-at-position — see [ADR-0013](0013-save-session-as-m3u.md).
 - Clients need to browse the queue/playlist over D-Bus, or Raise doesn't focus on Wayland in
   practice — see [ADR-0016](0016-mpris-media-controls.md).
 - Waveforms over a slow share lag or load the network noticeably, or recomputing after restarts

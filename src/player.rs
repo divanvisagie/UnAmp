@@ -37,7 +37,13 @@ pub enum PlayState {
 
 struct Loaded {
     generation: u64,
-    result: Result<Option<Duration>, String>,
+    result: Result<Option<Duration>, LoadError>,
+}
+
+enum LoadError {
+    /// There's no such file: it may have moved.
+    NotFound,
+    Other(String),
 }
 
 /// Output-device handle plus playback state for the current track.
@@ -59,6 +65,8 @@ pub struct Engine {
     pub error: Option<String>,
     /// Set when a track plays through to its end; taken by the app to advance.
     finished: bool,
+    /// Set when a track's file isn't there; taken by the app to look for it.
+    not_found: Option<PathBuf>,
 }
 
 impl Engine {
@@ -91,6 +99,7 @@ impl Engine {
             duration: None,
             error,
             finished: false,
+            not_found: None,
         }
     }
 
@@ -129,6 +138,7 @@ impl Engine {
         self.duration = duration_hint;
         self.error = None;
         self.finished = false;
+        self.not_found = None;
 
         let player = Arc::clone(&self.player);
         let tap = Arc::clone(&self.tap);
@@ -174,6 +184,7 @@ impl Engine {
         self.player.clear();
         self.state = PlayState::Stopped;
         self.finished = false;
+        self.not_found = None;
     }
 
     pub fn seek(&mut self, pos: Duration) {
@@ -208,7 +219,11 @@ impl Engine {
                     }
                     self.state = PlayState::Playing;
                 }
-                Err(e) => {
+                Err(LoadError::NotFound) => {
+                    self.state = PlayState::Stopped;
+                    self.not_found = self.current.clone();
+                }
+                Err(LoadError::Other(e)) => {
                     self.error = Some(e);
                     self.state = PlayState::Stopped;
                     // Let the app skip past an undecodable file.
@@ -226,15 +241,23 @@ impl Engine {
     pub fn take_finished(&mut self) -> bool {
         std::mem::take(&mut self.finished)
     }
+
+    /// The current track's path, if its file turned out not to be there.
+    pub fn take_not_found(&mut self) -> Option<PathBuf> {
+        self.not_found.take()
+    }
 }
 
-fn open_decoder(path: &Path) -> Result<Decoder<std::io::BufReader<File>>, String> {
+fn open_decoder(path: &Path) -> Result<Decoder<std::io::BufReader<File>>, LoadError> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let file = File::open(path).map_err(|e| format!("Cannot open {name}: {e}"))?;
-    Decoder::try_from(file).map_err(|e| format!("Cannot play {name}: {e}"))
+    let file = File::open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => LoadError::NotFound,
+        _ => LoadError::Other(format!("Cannot open {name}: {e}")),
+    })?;
+    Decoder::try_from(file).map_err(|e| LoadError::Other(format!("Cannot play {name}: {e}")))
 }
 
 /// Passes samples through unchanged while copying a mono downmix into a

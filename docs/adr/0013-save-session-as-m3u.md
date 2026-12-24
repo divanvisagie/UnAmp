@@ -4,7 +4,8 @@ Date: 2026-10-09
 
 ## Status
 
-Proposed
+Accepted; format and location superseded by
+[ADR-0027](0027-saved-playlists-in-toml-with-library-roots.md)
 
 ## Context
 
